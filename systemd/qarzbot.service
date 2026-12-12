@@ -1,0 +1,14 @@
+[Unit]
+Description=Qarz daftar boti
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/qarzbot
+ExecStart=/opt/qarzbot/venv/bin/python /opt/qarzbot/bot.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
