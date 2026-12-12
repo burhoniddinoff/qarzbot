@@ -1,0 +1,421 @@
+/* Berdim-oldim Mini App: bosh sahifa, odam sahifasi, yozish/tahrir formasi. Hash yo'llar: #/  #/p/ID  #/new[/ID]  #/edit/PID/OID */
+(() => {
+'use strict';
+const tg = window.Telegram && window.Telegram.WebApp;
+const DEV = !tg || !tg.initData;
+const root = document.documentElement;
+if (DEV) root.classList.add('dev');
+const scheme = () => { root.dataset.scheme = (!DEV && tg.colorScheme) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); };
+scheme();
+if (!DEV) { tg.ready(); tg.expand(); tg.onEvent('themeChanged', scheme); try { tg.setHeaderColor('bg_color'); tg.setBackgroundColor('secondary_bg_color'); } catch (e) {} }
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const app = $('#app');
+const CURS = ['UZS', 'USD'];
+const SIGN = {lend: 1, i_repaid: 1, borrow: -1, repaid: -1};
+const KIND = {lend: ['Men berdim', '↑', 'p', 'u sizga qarz bo\'ladi'], borrow: ['Men oldim', '↓', 'm', 'siz qarz bo\'lasiz'],
+  repaid: ['U qaytardi', '↩', 'm', 'uning qarzi kamayadi'], i_repaid: ['Men qaytardim', '↪', 'p', 'qarzingiz kamayadi']};
+const MON = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
+const MS = ['Yan', 'Fev', 'Mar', 'Apr', 'May', 'Iyn', 'Iyl', 'Avg', 'Sen', 'Okt', 'Noy', 'Dek'];
+
+// ---------- formatlar
+const sp = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+function fmt(minor, cur, sign) {
+  const v = Math.abs(minor);
+  let s;
+  if (cur === 'USD') { const w = Math.floor(v / 100), c = v % 100; s = '$' + sp(w) + (c ? '.' + String(c).padStart(2, '0') : ''); }
+  else s = sp(v) + ' so\'m';
+  if (sign && minor) s = (minor > 0 ? '+' : '−') + s;
+  return s;
+}
+const dfmt = iso => iso ? iso.slice(8, 10) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4) : '';
+const dshort = iso => iso ? iso.slice(8, 10) + '.' + iso.slice(5, 7) : '';
+const z2 = n => String(n).padStart(2, '0');
+const localISO = d => d.getFullYear() + '-' + z2(d.getMonth() + 1) + '-' + z2(d.getDate());
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return localISO(d); };
+function addMonths(iso, n) {
+  const d = new Date(iso + 'T12:00:00'), day = d.getDate();
+  d.setDate(1); d.setMonth(d.getMonth() + n);
+  d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
+  return localISO(d);
+}
+const daysWord = n => n > 0 ? n + ' kun qoldi' : n === 0 ? 'bugun' : (-n) + ' kun o\'tdi';
+const hue = s => { let h = 7; for (const c of s) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
+const initials = s => { const w = s.trim().split(/\s+/); return ((w[0] || '?')[0] + (w[1] ? w[1][0] : '')).toUpperCase(); };
+const av = (name, cls = '') => `<div class="av ${cls}" style="--h:${hue(name)}">${esc(initials(name))}</div>`;
+const dative = n => { const l = n.slice(-1).toLowerCase(); return n + (l === 'k' ? 'ka' : l === 'q' ? 'qa' : 'ga'); };
+const toMinor = (str, cur) => { const v = parseFloat(String(str).replace(/\s/g, '').replace(',', '.')); return v > 0 ? Math.round(v * (cur === 'USD' ? 100 : 1)) : 0; };
+const major = (minor, cur) => cur === 'USD' ? String(minor / 100) : String(minor);
+const fmtInput = s => { const t = String(s).replace(/[^\d.,]/g, '').replace(',', '.'); const [a, b] = t.split('.'); return sp(a || '') + (b !== undefined ? '.' + b.slice(0, 2) : ''); };
+const hap = t => { try { tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
+const today = () => (H && H.today) || localISO(new Date());
+
+// ---------- server
+async function api(path, body) {
+  const h = {'Content-Type': 'application/json'};
+  if (DEV) h['X-Dev'] = '1'; else h['X-Init-Data'] = tg.initData;
+  let r;
+  try { r = await fetch(path, {method: body ? 'POST' : 'GET', headers: h, body: body ? JSON.stringify(body) : undefined}); }
+  catch (e) { throw new Error('Internet bilan muammo — qayta urinib ko\'ring'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('Xato ' + r.status));
+  return j;
+}
+
+// ---------- Telegram tugmalari (brauzerda o'zimizning tugma)
+const mb = $('#mb');
+let mainFn = null, backTo = null;
+function setMain(text, fn) {
+  mainFn = fn;
+  if (!DEV) tg.MainButton.setParams({text, is_visible: true, is_active: true});
+  else { mb.textContent = text; mb.hidden = false; mb.disabled = false; }
+}
+function hideMain() { mainFn = null; if (!DEV) tg.MainButton.hide(); else mb.hidden = true; }
+function mainBusy(on) { if (!DEV) { if (on) tg.MainButton.showProgress(false); else tg.MainButton.hideProgress(); } else mb.disabled = on; }
+if (!DEV) { tg.MainButton.onClick(() => mainFn && mainFn()); tg.BackButton.onClick(() => { if (backTo) location.hash = backTo; }); }
+mb.addEventListener('click', () => mainFn && mainFn());
+function setBack(h) { backTo = h; if (!DEV) { if (h) tg.BackButton.show(); else tg.BackButton.hide(); } }
+const ask = msg => (!DEV && tg.showConfirm) ? new Promise(r => tg.showConfirm(msg, r)) : Promise.resolve(window.confirm(msg));
+
+let toastT;
+function toast(msg, label, act) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>` + (act ? `<button>${esc(label)}</button>` : '');
+  t.hidden = false;
+  if (act) t.querySelector('button').onclick = () => { t.hidden = true; act(); };
+  clearTimeout(toastT);
+  toastT = setTimeout(() => { t.hidden = true; }, act ? 6000 : 2600);
+}
+function sheet(html, bind) {
+  const s = $('#sheet'), p = s.querySelector('.sheet-panel');
+  p.innerHTML = html; s.hidden = false;
+  s.querySelector('.sheet-bg').onclick = closeSheet;
+  if (bind) bind(p);
+}
+function closeSheet() { $('#sheet').hidden = true; }
+
+// ---------- holat va yo'llar
+let H = null, P = null;
+const ui = {filter: 'open', q: '', cur: null};
+async function route() {
+  closeSheet();
+  const parts = (location.hash.slice(1) || '/').split('/').filter(Boolean);
+  try {
+    if (parts[0] === 'p') await viewPerson(+parts[1]);
+    else if (parts[0] === 'new') await viewForm({pid: parts[1] ? +parts[1] : null});
+    else if (parts[0] === 'edit') await viewForm({pid: +parts[1], oid: +parts[2]});
+    else await viewHome();
+  } catch (e) {
+    hideMain();
+    app.innerHTML = `<div class="err">⚠️ ${esc(e.message)}<br><br><button class="sbtn" id="rt">Qayta urinish</button></div>`;
+    $('#rt').onclick = route;
+  }
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', route);
+
+// ---------- bosh sahifa
+async function viewHome() {
+  setBack(null);
+  H = await api('/api/home');
+  renderHome();
+  setMain('＋  Yangi yozuv', () => { location.hash = '#/new'; });
+}
+
+function sortKey(p) {
+  const r = H.rate || 12000;
+  const val = Math.abs((p.bal.UZS || 0) + (p.bal.USD || 0) / 100 * r);
+  const d = p.due ? p.days : 99999;
+  return [d < 0 ? 0 : 1, d, -val];
+}
+function cmp(a, b) { const x = sortKey(a), y = sortKey(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; }
+
+function rowHtml(p) {
+  const cs = CURS.filter(c => p.bal[c]);
+  const amt = cs.map(c => `<div class="${p.bal[c] > 0 ? 'haq-t' : 'qarz-t'} num">${p.bal[c] < 0 ? '−' : ''}${fmt(p.bal[c], c)}</div>`).join('')
+    || '<div style="color:var(--hint);font-weight:500">yopiq</div>';
+  let chip = '';
+  if (p.due && cs.length) chip = p.days < 0 ? `<span class="chip warn">${-p.days} kun o'tdi</span>`
+    : p.days <= 3 ? `<span class="chip soon">${daysWord(p.days)}</span>` : `<span class="chip">📅 ${dshort(p.due)}</span>`;
+  const meta = [chip, p.last ? 'oxirgi ' + dshort(p.last) : ''].filter(Boolean).join(' ');
+  const neg = p.main && p.bal[p.main] < 0;
+  const pct = Math.round(p.prog * 100);
+  const bar = cs.length && p.base ? `<div class="pbar ${neg ? 'q' : ''}"><i style="width:${pct}%"></i></div>` : '';
+  const small = cs.length && p.base ? `<small>${pct}% qaytgan</small>` : '';
+  return `<button class="row" data-id="${p.id}">${av(p.name)}<div class="nm">${esc(p.name)}</div><div class="amt">${amt}${small}</div><div><div class="meta">${meta}</div>${bar}</div></button>`;
+}
+
+function chartHtml() {
+  const months = H.months.slice(-6);
+  const tot = c => H.months.reduce((s, m) => s + (m.out[c] || 0) + (m.in[c] || 0), 0) * (c === 'USD' ? (H.rate || 12000) / 100 : 1);
+  const curs = CURS.filter(c => tot(c) > 0);
+  if (!curs.length) return '';
+  if (!ui.cur || !curs.includes(ui.cur)) ui.cur = curs.slice().sort((a, b) => tot(b) - tot(a))[0];
+  const c = ui.cur;
+  const max = Math.max(1, ...months.flatMap(m => [m.out[c] || 0, m.in[c] || 0]));
+  const h = v => Math.max(2, Math.round((v || 0) / max * 100));
+  const g = months.reduce((s, m) => s + (m.out[c] || 0), 0), t = months.reduce((s, m) => s + (m.in[c] || 0), 0);
+  return `<div class="card chart"><h3>Oylik harakat ${curs.length > 1 ? `<span class="mini-seg">${curs.map(x => `<button data-cur="${x}" class="${x === c ? 'on' : ''}">${x === 'USD' ? '$' : 'so\'m'}</button>`).join('')}</span>` : ''}</h3>
+    <div class="bars">${months.map(m => `<div class="bar"><i class="${m.out[c] ? '' : 'z'}" style="height:${h(m.out[c])}%"></i><i class="rx ${m.in[c] ? '' : 'z'}" style="height:${h(m.in[c])}%"></i></div>`).join('')}</div>
+    <div class="mlbl">${months.map(m => `<span>${MS[+m.m.slice(5) - 1]}</span>`).join('')}</div>
+    <div class="legend"><span>Bergan pulim: <b class="num">${fmt(g, c)}</b></span><span class="rx">Olgan pulim: <b class="num">${fmt(t, c)}</b></span></div></div>`;
+}
+
+function renderHome() {
+  const s = H.sum, r = H.rate;
+  const used = CURS.filter(c => s.haq[c] || s.qarz[c]);
+  const net = {}; CURS.forEach(c => { net[c] = (s.haq[c] || 0) - (s.qarz[c] || 0); });
+  let big;
+  if (!used.length) big = '<div class="big">0 so\'m</div>';
+  else if (used.length === 2 && r) { const t = net.UZS + Math.round(net.USD / 100 * r); big = `<div class="big ${t >= 0 ? 'haq' : 'qarz'} num">${fmt(t, 'UZS', true)}</div>`; }
+  else big = used.map(c => `<div class="big ${net[c] >= 0 ? 'haq' : 'qarz'} num">${fmt(net[c], c, true)}</div>`).join('');
+  const sub = r ? `1$ = ${fmt(Math.round(r), 'UZS')} · Markaziy bank, ${dshort(H.rate_day)}` : '';
+  const tile = (k, title, obj, n) => `<button class="tile ${k} ${ui.filter === k ? 'on' : ''}" data-f="${k}"><span>${title}</span>
+     <b class="num">${CURS.filter(c => obj[c]).map(c => fmt(obj[c], c)).join(' + ') || '—'}</b><small>${n} kishi</small></button>`;
+  const open = H.people.filter(p => Object.keys(p.bal).length);
+  const closed = H.people.filter(p => !Object.keys(p.bal).length);
+  const f = ui.filter, q = ui.q.trim().toLowerCase();
+  let list = f === 'closed' ? closed : open.filter(p => f === 'open' || (f === 'haq' ? Object.values(p.bal).some(v => v > 0) : Object.values(p.bal).some(v => v < 0)));
+  if (q) list = (f === 'closed' ? closed : H.people).filter(p => p.name.toLowerCase().includes(q));
+  list = list.slice().sort(cmp);
+  const segs = [['open', 'Ochiq'], ['haq', 'Haqlarim'], ['qarz', 'Qarzlarim'], ['closed', 'Yopilgan']];
+  const emptyAll = !H.people.length;
+  app.innerHTML = `
+    <section class="hero"><div class="lbl">Sof holat</div>${big}<div class="sub">${sub}</div>
+      <div class="tiles">${tile('haq', 'Menga qarzdorlar', s.haq, s.nh)}${tile('qarz', 'Mening qarzim', s.qarz, s.nq)}</div></section>
+    ${s.over ? `<div class="alert">⚠️ ${s.over} ta qarzning muddati o'tgan</div>` : ''}
+    ${emptyAll ? `<div class="card"><div class="empty"><b>Daftar hali bo'sh</b>Pastdagi «Yangi yozuv» tugmasini bosing yoki chatga yozing: <code>Ali 500k berdim</code></div></div>` : `
+    <div class="tools"><input class="search" id="q" type="search" placeholder="Ism bo'yicha qidirish" value="${esc(ui.q)}" autocomplete="off"></div>
+    <div class="seg">${segs.map(([k, t]) => `<button data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k === 'closed' && closed.length ? ' ' + closed.length : ''}</button>`).join('')}</div>
+    <div class="card">${list.map(rowHtml).join('') || '<div class="empty">Bu ro\'yxat bo\'sh</div>'}</div>
+    ${chartHtml()}`}`;
+  $$('[data-f]').forEach(b => { b.onclick = () => { ui.filter = (ui.filter === b.dataset.f && b.classList.contains('tile')) ? 'open' : b.dataset.f; renderHome(); }; });
+  $$('.row').forEach(b => { b.onclick = () => { location.hash = '#/p/' + b.dataset.id; }; });
+  $$('[data-cur]').forEach(b => { b.onclick = () => { ui.cur = b.dataset.cur; renderHome(); }; });
+  const qi = $('#q');
+  if (qi) qi.oninput = () => { ui.q = qi.value; const pos = qi.selectionStart; renderHome(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); };
+}
+
+// ---------- odam sahifasi
+const kindTitle = (k, name) => ({lend: 'Siz berdingiz', borrow: 'Siz oldingiz', repaid: name + ' qaytardi', i_repaid: 'Siz qaytardingiz'}[k]);
+
+async function viewPerson(pid) {
+  setBack('#/');
+  [P, H] = await Promise.all([api('/api/person/' + pid), H ? Promise.resolve(H) : api('/api/home')]);
+  renderPerson();
+  setMain('＋  Yozuv qo\'shish', () => { location.hash = '#/new/' + pid; });
+}
+
+function renderPerson() {
+  const p = P.p, cs = CURS.filter(c => p.bal[c]);
+  const signs = cs.map(c => Math.sign(p.bal[c]));
+  const sentence = !cs.length ? 'Hisob yopiq — hech kim qarz emas'
+    : signs.every(x => x > 0) ? `${esc(p.name)} sizga qarz` : signs.every(x => x < 0) ? `Siz ${esc(dative(p.name))} qarzsiz` : 'Ikki valyutada ikki tomonga qarz';
+  const neg = p.main && p.bal[p.main] < 0, pct = Math.round(p.prog * 100);
+  const prog = cs.length && p.base ? `<div class="prog"><div class="pbar big ${neg ? 'q' : ''}"><i style="width:${pct}%"></i></div>
+     <div class="pl"><span>${fmt(p.back, p.main)} ${neg ? 'qaytardingiz' : 'qaytardi'}</span><span>${fmt(p.base, p.main)} dan · ${pct}%</span></div></div>` : '';
+  const due = cs.length ? `<button class="due ${p.due && p.days < 0 ? 'warn' : ''}" id="due"><div>📅 ${p.due ? `Muddat: <b>${dfmt(p.due)}</b> · ${daysWord(p.days)}` : 'Qaytarish muddati qo\'yilmagan'}</div><span>${p.due ? 'O\'zgartirish' : 'Qo\'yish'}</span></button>` : '';
+  const groups = {};
+  P.ops.forEach(o => { (groups[o.day.slice(0, 7)] = groups[o.day.slice(0, 7)] || []).push(o); });
+  const tl = Object.keys(groups).map(m => `<div class="mhead">${MON[+m.slice(5) - 1]} ${m.slice(0, 4)}</div><div class="card" style="margin-top:0">${groups[m].map(o => {
+    const s = SIGN[o.kind];
+    return `<button class="op" data-o="${o.id}"><div class="oi ${s > 0 ? 'p' : 'm'}">${KIND[o.kind][1]}</div><div class="ot">${esc(kindTitle(o.kind, p.name))}</div>
+      <div class="oa ${s > 0 ? 'haq-t' : 'qarz-t'} num">${s > 0 ? '+' : '−'}${fmt(o.amount, o.cur)}</div>
+      <div class="on2">${dfmt(o.day)}${o.note ? ' · ' + esc(o.note) : ''}${o.photo ? ' · 📎 chek' : ''}</div></button>`;
+  }).join('')}</div>`).join('');
+  app.innerHTML = `<section class="phead">${av(p.name, 'big')}<h1>${esc(p.name)}</h1>
+      <div class="pbal num">${cs.map(c => `<div class="${p.bal[c] > 0 ? 'haq-t' : 'qarz-t'}">${fmt(p.bal[c], c)}</div>`).join('') || '<div style="color:var(--hint)">0</div>'}</div>
+      <div class="psub">${sentence}</div>${prog}${due}
+      <div class="acts"><button id="a1"><b>＋</b>Yozuv</button>${cs.length ? '<button id="a2"><b>✓</b>Hisobni yopish</button>' : '<button disabled style="opacity:.4"><b>✓</b>Yopiq</button>'}<button id="a3"><b>⋯</b>Boshqa</button></div></section>
+    ${tl || '<div class="card"><div class="empty">Yozuv yo\'q</div></div>'}<div style="height:8px"></div>`;
+  $$('.op').forEach(b => { b.onclick = () => { location.hash = `#/edit/${p.id}/${b.dataset.o}`; }; });
+  $('#a1').onclick = () => { location.hash = '#/new/' + p.id; };
+  if ($('#due')) $('#due').onclick = () => dueSheet(p);
+  if ($('#a2')) $('#a2').onclick = async () => {
+    if (!await ask(`${p.name} bilan hisob to'liq yopilsinmi? Qoldiq «qaytarildi» deb yoziladi.`)) return;
+    const r = await api(`/api/person/${p.id}/settle`, {});
+    hap('success'); await route();
+    toast('Hisob yopildi 🎉', 'Bekor qilish', async () => { await api(`/api/person/${p.id}/unsettle`, {grp: r.grp, due: r.due}); route(); });
+  };
+  $('#a3').onclick = () => sheet(`<h3>${esc(p.name)}</h3><div class="menu"><button id="m1">✏️ Ismini o'zgartirish</button><button class="d" id="m2">🗑 Odamni o'chirish</button><button id="m3">Yopish</button></div>`, el => {
+    $('#m3', el).onclick = closeSheet;
+    $('#m1', el).onclick = () => sheet(`<h3>Yangi ism</h3><input class="in" id="nn" value="${esc(p.name)}" autocomplete="off"><div class="row2"><button class="alt" id="nc">Bekor</button><button id="ns">Saqlash</button></div>`, e2 => {
+      $('#nc', e2).onclick = closeSheet;
+      $('#ns', e2).onclick = async () => {
+        try { await api('/api/person/' + p.id, {name: $('#nn', e2).value}); hap('success'); closeSheet(); H = null; route(); } catch (e) { toast(e.message); }
+      };
+    });
+    $('#m2', el).onclick = async () => {
+      closeSheet();
+      if (!await ask(`${p.name} va uning barcha yozuvlari o'chirilsinmi?`)) return;
+      await api(`/api/person/${p.id}/delete`, {});
+      location.hash = '#/';
+      toast(p.name + ' o\'chirildi', 'Qaytarish', async () => { await api(`/api/person/${p.id}/restore`, {}); route(); });
+    };
+  });
+}
+
+function dueSheet(p) {
+  const t = today();
+  const opts = [['1 hafta', addDays(t, 7)], ['2 hafta', addDays(t, 14)], ['1 oy', addMonths(t, 1)], ['3 oy', addMonths(t, 3)]];
+  sheet(`<h3>📅 ${esc(p.name)} — qaytarish muddati</h3>
+    <div class="chips">${opts.map(([l, d]) => `<button data-d="${d}">${l} · ${dshort(d)}</button>`).join('')}</div>
+    <input type="date" class="in" id="dd" value="${p.due || ''}" min="${t}">
+    <div class="row2"><button class="alt" id="dn">Muddatsiz</button><button id="ds">Saqlash</button></div>`, el => {
+    $$('[data-d]', el).forEach(b => { b.onclick = () => { $('#dd', el).value = b.dataset.d; $$('[data-d]', el).forEach(x => x.classList.toggle('on', x === b)); }; });
+    const save = async d => { try { await api('/api/person/' + p.id, {due: d || ''}); hap('success'); closeSheet(); route(); } catch (e) { toast(e.message); } };
+    $('#ds', el).onclick = () => save($('#dd', el).value);
+    $('#dn', el).onclick = () => save('');
+  });
+}
+
+// ---------- yozish / tahrir formasi
+async function viewForm({pid, oid}) {
+  const [home, per] = await Promise.all([api('/api/home'), pid ? api('/api/person/' + pid) : Promise.resolve(null)]);
+  H = home; P = per;
+  const person = per && per.p, op = oid ? (per.ops.find(o => o.id === oid) || null) : null;
+  if (oid && !op) throw new Error('Yozuv topilmadi');
+  setBack(pid ? '#/p/' + pid : '#/');
+  const f = {pid: person ? person.id : null, name: person ? person.name : '', kind: op ? op.kind : null,
+    amount: op ? fmtInput(major(op.amount, op.cur)) : '', cur: op ? op.cur : (person && person.main) || 'UZS',
+    day: op ? op.day : today(), due: null, dueSet: false, note: op ? (op.note || '') : ''};
+  const recent = H.people.slice().sort((a, b) => (b.last || '').localeCompare(a.last || '')).slice(0, 6);
+  const t = today();
+  const dueOpts = [['Yo\'q', ''], ['1 hafta', addDays(t, 7)], ['1 oy', addMonths(t, 1)], ['3 oy', addMonths(t, 3)]];
+  app.innerHTML = `<div class="form">
+    ${op ? '' : `<div class="quick"><input class="in" id="qt" placeholder="Tez yozish: Ali 500k berdim 20.12 gacha" autocomplete="off" enterkeyhint="done">
+      <div class="qhint" id="qh">Bir gap yozing — maydonlar o'zi to'ladi</div></div>`}
+    <label class="fl">Kim bilan</label>
+    ${op ? `<div class="in" style="display:flex;align-items:center;font-weight:600">${esc(person.name)}</div>`
+      : `<input class="in" id="fn" placeholder="Ism" value="${esc(f.name)}" autocomplete="off"><div class="sugg" id="sg"></div>`}
+    <label class="fl">Nima bo'ldi</label>
+    <div class="kinds" id="kd">${Object.entries(KIND).map(([k, [ti, ic, c, hi]]) => `<button data-k="${k}" class="${c}"><b>${ic}</b><span>${ti}<small>${hi}</small></span></button>`).join('')}</div>
+    <label class="fl">Summa</label>
+    <div class="amtrow"><input class="in num" id="fa" inputmode="decimal" placeholder="0" value="${esc(f.amount)}" autocomplete="off">
+      <div class="cur" id="fc"><button data-c="UZS">so'm</button><button data-c="USD">$</button></div></div>
+    <label class="fl">Sana</label><input type="date" class="in" id="fd" value="${f.day}" max="${t}">
+    ${op ? '' : `<label class="fl">Qaytarish muddati${person && person.due ? ` (hozir ${dfmt(person.due)})` : ''}</label>
+      <div class="chips" id="dc">${person && person.due ? '<button data-du="keep" class="on">O\'zgarmasin</button>' : ''}${dueOpts.map(([l, d]) => `<button data-du="${d}">${l}${d ? ' · ' + dshort(d) : ''}</button>`).join('')}</div>
+      <input type="date" class="in" id="fdu" min="${t}">`}
+    <label class="fl">Izoh</label><input class="in" id="fno" placeholder="masalan: telefon uchun" value="${esc(f.note)}" autocomplete="off">
+    <div class="preview" id="pv"></div>
+    ${op && op.photo ? '<button class="danger" style="color:var(--link)" id="ph">📎 Chekni ko\'rish</button>' : ''}
+    ${op ? '<button class="danger" id="del">🗑 Yozuvni o\'chirish</button>' : ''}
+  </div>`;
+
+  const fa = $('#fa'), fn = $('#fn');
+  const sync = () => {
+    $$('#kd button').forEach(b => b.classList.toggle('on', b.dataset.k === f.kind));
+    $$('#fc button').forEach(b => b.classList.toggle('on', b.dataset.c === f.cur));
+    preview();
+  };
+  function sugg(cands) {
+    if (!fn) return;
+    const q = fn.value.trim().toLowerCase();
+    let list = cands || (q ? H.people.filter(p => p.name.toLowerCase().includes(q)).slice(0, 6) : recent);
+    const exact = H.people.find(p => p.name.toLowerCase() === q);
+    if (exact) f.pid = exact.id; else if (!cands) f.pid = null;
+    f.name = fn.value.trim();
+    $('#sg').innerHTML = list.map(p => `<button data-p="${p.id}" class="${p.id === f.pid ? 'on' : ''}">${esc(p.name)}</button>`).join('')
+      + (q && !exact ? `<button class="new on">🆕 Yangi: ${esc(fn.value.trim())}</button>` : '');
+    $$('#sg [data-p]').forEach(b => { b.onclick = () => { const p = H.people.find(x => x.id === +b.dataset.p); fn.value = p.name; f.pid = p.id; f.name = p.name; if (!f.amount && p.main) f.cur = p.main; sugg(); sync(); }; });
+    preview();
+  }
+  function preview() {
+    const minor = toMinor(fa.value, f.cur);
+    const pp = f.pid && H.people.find(p => p.id === f.pid);
+    const name = pp ? pp.name : (f.name || 'Yangi odam');
+    let b = pp ? (pp.bal[f.cur] || 0) : 0;
+    if (op && op.cur === f.cur) b -= SIGN[op.kind] * op.amount;
+    const before = op ? (pp ? (pp.bal[f.cur] || 0) : 0) : b;
+    const bt = v => v > 0 ? `<b class="haq-t">sizga ${fmt(v, f.cur)} qarz</b>` : v < 0 ? `<b class="qarz-t">siz ${fmt(v, f.cur)} qarzsiz</b>` : `<b>${fmt(0, f.cur)}</b>`;
+    $('#pv').innerHTML = f.kind && minor ? `${esc(name)}: ${bt(before)}<span class="arrow">→</span>${bt(b + SIGN[f.kind] * minor)}`
+      : '<span style="color:var(--hint)">Nima bo\'lganini va summani tanlang — natija shu yerda ko\'rinadi</span>';
+  }
+  $$('#kd button').forEach(b => { b.onclick = () => { f.kind = b.dataset.k; sync(); }; });
+  $$('#fc button').forEach(b => { b.onclick = () => { f.cur = b.dataset.c; sync(); }; });
+  fa.oninput = () => { const pos = fa.value.length - fa.selectionStart; fa.value = fmtInput(fa.value); const p = Math.max(0, fa.value.length - pos); fa.setSelectionRange(p, p); f.amount = fa.value; preview(); };
+  if (fn) { fn.oninput = () => sugg(); sugg(); }
+  $('#fd').onchange = e => { f.day = e.target.value; };
+  $('#fno').oninput = e => { f.note = e.target.value; };
+  if (!op) {
+    const fdu = $('#fdu');
+    const pick = v => { f.dueSet = v !== 'keep'; f.due = v === 'keep' ? null : v; fdu.value = v === 'keep' ? '' : v; $$('#dc button').forEach(b => b.classList.toggle('on', b.dataset.du === v)); };
+    $$('#dc button').forEach(b => { b.onclick = () => pick(b.dataset.du); });
+    fdu.onchange = () => { f.dueSet = true; f.due = fdu.value; $$('#dc button').forEach(b => b.classList.remove('on')); };
+    if (!(person && person.due)) pick('');
+    const qt = $('#qt'), qh = $('#qh');
+    let qtT;
+    qt.oninput = () => { clearTimeout(qtT); qtT = setTimeout(doParse, 450); };
+    qt.onkeydown = e => { if (e.key === 'Enter') { clearTimeout(qtT); doParse(); qt.blur(); } };
+    async function doParse() {
+      const text = qt.value.trim();
+      if (text.length < 3) { qh.className = 'qhint'; qh.textContent = 'Bir gap yozing — maydonlar o\'zi to\'ladi'; return; }
+      let r;
+      try { r = await api('/api/parse', {text}); } catch (e) { qh.textContent = e.message; return; }
+      if (r.remain) { qh.className = 'qhint'; qh.textContent = '«qoldi» — qoldiqni tekshirishni chatda yozing'; return; }
+      if (r.name || r.pid) { fn.value = r.pid ? r.name : r.name; }
+      if (r.amount) { f.amount = fmtInput(r.amount); fa.value = f.amount; }
+      if (r.cur) f.cur = r.cur; else if (r.amount) f.cur = 'UZS';
+      if (r.kind) f.kind = r.kind;
+      if (r.due) { pick(''); f.dueSet = true; f.due = r.due; fdu.value = r.due; $$('#dc button').forEach(b => b.classList.remove('on')); }
+      if (r.day) { f.day = r.day; $('#fd').value = r.day; }
+      if (r.note) { f.note = r.note; $('#fno').value = r.note; }
+      if (r.cands.length && !r.pid) sugg(r.cands.map(c => H.people.find(p => p.id === c.id)).filter(Boolean)); else sugg();
+      sync();
+      const miss = [!fn.value.trim() && 'ism', !r.amount && 'summa', !f.kind && 'nima bo\'lgani'].filter(Boolean);
+      if (r.unsure) {
+        qh.className = 'qhint';
+        qh.innerHTML = `«${esc(r.amount)}» qaysi? <span class="sugg" style="display:inline-flex;margin:0"><button data-u="k">${fmt(Math.round(+r.amount * 1000), 'UZS')}</button><button data-u="usd">$${esc(r.amount)}</button></span>`;
+        $$('[data-u]', qh).forEach(b => { b.onclick = () => { if (b.dataset.u === 'k') { fa.value = fmtInput(String(Math.round(+r.amount * 1000))); f.cur = 'UZS'; } else f.cur = 'USD'; f.amount = fa.value; qh.className = 'qhint ok'; qh.textContent = '✓ Tushunildi — tekshirib, «Saqlash»ni bosing'; sync(); }; });
+      } else if (miss.length) { qh.className = 'qhint'; qh.textContent = 'Topilmadi: ' + miss.join(', ') + ' — pastdan tanlang'; }
+      else { qh.className = 'qhint ok'; qh.textContent = '✓ Tushunildi — tekshirib, «Saqlash»ni bosing'; }
+    }
+  }
+  if ($('#ph')) $('#ph').onclick = async () => {
+    try {
+      const h = DEV ? {'X-Dev': '1'} : {'X-Init-Data': tg.initData};
+      const r = await fetch('/api/photo/' + op.id, {headers: h});
+      if (!r.ok) throw new Error('Rasm ochilmadi');
+      const url = URL.createObjectURL(await r.blob());
+      sheet(`<img class="photo-view" src="${url}" alt="Chek"><div class="row2"><button class="alt" id="pc">Yopish</button></div>`, el => { $('#pc', el).onclick = closeSheet; });
+    } catch (e) { toast(e.message); }
+  };
+  if ($('#del')) $('#del').onclick = async () => {
+    if (!await ask('Bu yozuv o\'chirilsinmi?')) return;
+    const r = await api(`/api/op/${op.id}/del`, {});
+    hap('success');
+    location.replace(r.person_gone ? '#/' : '#/p/' + pid);
+    toast('Yozuv o\'chirildi', 'Qaytarish', async () => { await api(`/api/op/${op.id}/restore`, {}); route(); });
+  };
+  sync();
+  let busy = false;
+  setMain(op ? 'Saqlash' : 'Yozish', async () => {
+    if (busy) return;
+    const minor = toMinor(fa.value, f.cur);
+    const err = !op && !f.pid && !(fn && fn.value.trim()) ? 'Ismni yozing' : !f.kind ? 'Nima bo\'lganini tanlang' : !minor ? 'Summani yozing' : null;
+    if (err) { toast(err); hap('error'); return; }
+    busy = true; mainBusy(true);
+    try {
+      const amount = String(minor / (f.cur === 'USD' ? 100 : 1));
+      if (op) {
+        await api('/api/op/' + op.id, {kind: f.kind, amount, cur: f.cur, day: $('#fd').value, note: $('#fno').value});
+        hap('success'); location.replace('#/p/' + pid); toast('Saqlandi ✓');
+      } else {
+        const body = {kind: f.kind, amount, cur: f.cur, day: $('#fd').value || today(), note: $('#fno').value};
+        if (f.pid) body.pid = f.pid; else body.name = fn.value.trim();
+        if (f.dueSet && f.due) body.due = f.due;
+        const r = await api('/api/op', body);
+        if (f.dueSet && !f.due && person && person.due) await api('/api/person/' + r.pid, {due: ''});
+        hap('success'); location.replace('#/p/' + r.pid);
+        toast('Yozildi ✓', 'Bekor qilish', async () => { await api(`/api/op/${r.oid}/del`, {}); route(); });
+      }
+    } catch (e) { toast(e.message); hap('error'); }
+    finally { busy = false; mainBusy(false); }
+  });
+}
+
+route();
+})();
