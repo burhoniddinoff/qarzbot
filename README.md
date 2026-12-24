@@ -17,6 +17,7 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 
 | Sana | Nima o'zgardi |
 |---|---|
+| 24.12.2026 | Pul va kurs bitta gapda tushuniladi: «ozimdagi pul 12 mln kurs 12000 dan». Adashgan kursga to'g'risi taklif qilinadi |
 | 24.12.2026 | [Dollar kursi](#dollar-kursi): o'z kursingizni kiritish, qoldiqni so'mda yoki dollarda ko'rish |
 | 24.12.2026 | [O'zimdagi pul](#ozimdagi-pul): cho'ntakdagi pul ham hisobga olinadi va asosiy qoldiq chiqadi |
 | 24.12.2026 | [Bo'lib to'lash](#bolib-tolash): qarz oylarga bo'linadi, jadval va eslatmalar o'zi tuziladi |
@@ -79,14 +80,15 @@ yozuv ostidagi «Pulimga tegmasin» tugmasi bosiladi.
 ## Dollar kursi
 
 <p>
-  <img align="top" src="docs/rasm/kurs.png" width="300" alt="Suhbat: kurs 12000 deb yoziladi, haq minus qarz 100 dollar minusda, asosiy qoldiq 900 dollar chiqadi">
+  <img align="top" src="docs/rasm/kurs.png" width="300" alt="Suhbat: ozimdagi pul 12 mln kurs 12000 dan deb yoziladi, pul va kurs birdan saqlanadi, asosiy qoldiq 900 dollar chiqadi">
   &nbsp;&nbsp;
   <img align="top" src="docs/rasm/mini_kurs.png" width="300" alt="Mini App'da dollar kursi oynasi: mening kursim yoki Markaziy bank, natija darrov ko'rinadi">
 </p>
 
 So'm va dollar aralash bo'lsa, asosiy qoldiq bitta valyutaga keltiriladi. Odatda Markaziy bank kursi olinadi. `kurs 12000` deb
 yozilsa, hisob o'z kursingizda yuradi, `kurs mb` deb yozilsa, bank kursiga qaytadi. Qoldiqni so'mda yoki dollarda ko'rsatish
-tugma bilan almashadi. Pul va kursni bitta gapda yozsa ham bo'ladi: `o'zimdagi pul 12 mln kurs 12000`. Qarzlarning o'zi doim o'z valyutasida qoladi.
+tugma bilan almashadi. Pul va kursni bitta gapda yozsa ham bo'ladi: `o'zimdagi pul 12 mln kurs 12000`.
+Kurs `1200` kabi adashib yozilsa, bot to'g'risini so'raydi. Qarzlarning o'zi doim o'z valyutasida qoladi.
 
 ## Daftar (Mini App)
 

@@ -34,7 +34,9 @@ Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu 
 - `users.rate`: foydalanuvchining o'z kursi, bo'sh bo'lsa `rates` dagi oxirgi Markaziy bank kursi (`Store.rate_of`).
 - `users.main_cur`: qoldiq qaysi valyutada ko'rsatiladi (bo'sh = so'm). `Store.conv` faqat ko'rsatishda ishlatiladi, bazada
   hech narsa o'girilmaydi. Mini App'dagi `conv()` xuddi shu qoida bilan ishlaydi: birini o'zgartirsangiz, ikkinchisini ham.
-- Bankdagidan ikki barobardan ko'p farq qiladigan kurs qabul qilinmaydi (adashib yozilgan deb hisoblanadi).
+- Bitta gapdagi pul va kursni `parse_own` ajratadi, qarz yozuvi bo'lsa `None` qaytaradi va gap `parse` ga o'tadi.
+- Bankdagidan ikki barobardan ko'p farq qiladigan kurs qabul qilinmaydi (adashib yozilgan deb hisoblanadi),
+  `Store.rate_near` nol tushib qolgan yoki ortiqcha yozilganini topib taklif qiladi.
 
 ## Sinovlar
 - `python tests/test_cash.py` — o'zidagi pul, asosiy qoldiq va o'z kursi.
