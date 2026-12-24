@@ -4,9 +4,9 @@ Qarz daftari boti. Oddiy gap bilan yozasiz: «Ali 500k berdim 25.12 gacha». Bot
 ekanini tushunib, daftarga yozadi va muddati kelganda eslatadi.
 
 <p>
-  <img src="docs/rasm/suhbat.gif" width="300" alt="Jonli ko'rinish: qarz oddiy gap bilan yoziladi, bot uni ajratib ko'rsatadi va tugma bilan tasdiqlanadi">
+  <img align="top" src="docs/rasm/suhbat.gif" width="300" alt="Jonli ko'rinish: qarz oddiy gap bilan yoziladi, bot uni ajratib ko'rsatadi va tugma bilan tasdiqlanadi">
   &nbsp;&nbsp;
-  <img src="docs/rasm/mini.png" width="300" alt="Daftar Mini App'i: jami haq va qarz, odamlar ro'yxati">
+  <img align="top" src="docs/rasm/mini.png" width="300" alt="Daftar Mini App'i: jami haq va qarz, odamlar ro'yxati">
 </p>
 
 Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi uchun)](docs/TEXNIK.md)
@@ -16,9 +16,9 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 ## Botga yozish
 
 <p>
-  <img src="docs/rasm/yozish.png" width="300" alt="Suhbat: qarz yoziladi, bot ism, summa va muddatni ajratib tasdiqlatadi">
+  <img align="top" src="docs/rasm/yozish.png" width="300" alt="Suhbat: qarz yoziladi, bot ism, summa va muddatni ajratib tasdiqlatadi">
   &nbsp;&nbsp;
-  <img src="docs/rasm/holat.png" width="300" alt="Holat: kim sizga qarzdor, siz kimga qarzdorsiz va jami">
+  <img align="top" src="docs/rasm/holat.png" width="300" alt="Holat: kim sizga qarzdor, siz kimga qarzdorsiz va jami">
 </p>
 
 - Summa: `500k`, `2 mln`, `300 ming`, `100$`. So'm va dollar alohida yuritiladi.
@@ -36,9 +36,9 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 ## Daftar (Mini App)
 
 <p>
-  <img src="docs/rasm/mini_odam.png" width="280" alt="Bitta odam sahifasi: u bilan hamma berdi-oldilar va qoldiq">
-  <img src="docs/rasm/mini_yozish.png" width="280" alt="Yangi yozuv oynasi: berdim yoki oldim, summa, valyuta, muddat">
-  <img src="docs/rasm/mini_tungi.png" width="280" alt="Daftarning tungi ko'rinishi">
+  <img align="top" src="docs/rasm/mini_odam.png" width="270" alt="Bitta odam sahifasi: u bilan hamma berdi-oldilar va qoldiq">
+  <img align="top" src="docs/rasm/mini_yozish.png" width="270" alt="Yangi yozuv oynasi: berdim yoki oldim, summa, valyuta, muddat">
+  <img align="top" src="docs/rasm/mini_tungi.png" width="270" alt="Daftarning tungi ko'rinishi">
 </p>
 
 «Daftar» tugmasi bilan ochiladi: odamlar, har biri bilan tarix, yangi yozuv. Kunduzgi va tungi ko'rinish Telegram
