@@ -159,7 +159,7 @@ def op_view(uid, oid, before=None, head="✅ <b>Yozildi</b>"):
         lines.append(csh[0])
     return "\n".join(lines), kb([("↩️ Bekor qilish", f"u:{oid}"), ("📆 Jadval", f"v:{p['id']}") if nx else ("📅 Muddat", f"d:{p['id']}")],
                                 [("📆 Bo'lib to'lash", f"pn:{p['id']}:{o['cur']}")] if not nx and b.get(o["cur"]) and o["kind"] in ("lend", "borrow") else None,
-                                [(f"👤 {p['name'][:28]}", f"c:{p['id']}")] + ([csh[1]] if csh else []))
+                                [(f"👤 {p['name'][:28]}", f"c:{p['id']}")], [csh[1]] if csh else None)
 
 
 # ---------- o'zidagi pul

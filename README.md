@@ -6,7 +6,7 @@ ekanini tushunib, daftarga yozadi va muddati kelganda eslatadi.
 <p>
   <img align="top" src="docs/rasm/suhbat.gif" width="300" alt="Jonli ko'rinish: qarz oddiy gap bilan yoziladi, bot uni ajratib ko'rsatadi va tugma bilan tasdiqlanadi">
   &nbsp;&nbsp;
-  <img align="top" src="docs/rasm/mini.png" width="300" alt="Daftar Mini App'i: jami haq va qarz, odamlar ro'yxati">
+  <img align="top" src="docs/rasm/mini.png" width="300" alt="Daftar Mini App'i: asosiy qoldiq, jami haq va qarz, o'zimdagi pul, odamlar ro'yxati">
 </p>
 
 Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi uchun)](docs/TEXNIK.md)
@@ -17,6 +17,7 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 
 | Sana | Nima o'zgardi |
 |---|---|
+| 24.12.2026 | [O'zimdagi pul](#ozimdagi-pul): cho'ntakdagi pul ham hisobga olinadi va asosiy qoldiq chiqadi |
 | 24.12.2026 | [Bo'lib to'lash](#bolib-tolash): qarz oylarga bo'linadi, jadval va eslatmalar o'zi tuziladi |
 | 24.12.2026 | Oylik hisobot (`/hisobot`) va butun daftar Excel faylda (`/excel`) |
 | 12.12.2026 | Bot va Mini App kodi GitHub'ga qo'yildi |
@@ -62,9 +63,16 @@ to'lansa ham jadval o'zi to'g'rilanadi. Sanani surish, qoldiqni qayta bo'lish va
 
 ## O'zimdagi pul
 
+<p>
+  <img align="top" src="docs/rasm/pulim.png" width="300" alt="Suhbat: naqd 500 dollar deb yoziladi, haq 300 va qarz 500 bo'lgani uchun asosiy qoldiq 300 dollar chiqadi, qaytgan 100 dollar pulga qo'shiladi">
+  &nbsp;&nbsp;
+  <img align="top" src="docs/rasm/mini_pul.png" width="300" alt="Mini App'da o'zimdagi pul oynasi: hozirgi summa, kirim, chiqim va oxirgi harakatlar">
+</p>
+
 `naqd 500$` deb yozilsa, bot asosiy qoldiqni ham ko'rsatadi: sizga qarzlar − sizning qarzingiz + o'zingizdagi pul.
 Masalan haq $300, qarz $500, cho'ntakda $500 bo'lsa, asosiy qoldiq $300. Keyin qarz berilsa yoki pul qaytsa, bu summa
-o'zi o'zgaradi. Qarz bo'lmagan harakatlar: `kirim 200$ oylik`, `chiqim 50k bozor`.
+o'zi o'zgaradi. Qarz bo'lmagan harakatlar: `kirim 200$ oylik`, `chiqim 50k bozor`. Pul emas, mol berilgan bo'lsa,
+yozuv ostidagi «Pulimga tegmasin» tugmasi bosiladi.
 
 ## Daftar (Mini App)
 
