@@ -197,7 +197,8 @@ async def rate_post(request):
         except (TypeError, ValueError):
             return jerr("Kursni yozing")
         if not st.set_own_rate(uid, v):
-            return jerr("Bu kursga o'xshamaydi")
+            near = st.rate_near(v)
+            return jerr("Bu kursga o'xshamaydi" + (", " + f"{round(near):,}".replace(",", " ") + " emasmi?" if near else ""))
     return web.json_response({"ok": True})
 
 

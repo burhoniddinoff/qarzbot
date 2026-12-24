@@ -648,10 +648,17 @@ class Store:
         u = self.user(uid)
         return (u["rate"], None, True) if u and u["rate"] else (*self.rate("USD"), False)
 
+    def rate_ok(self, v):
+        mb = self.rate("USD")[0]
+        return mb / 2 <= v <= mb * 2 if mb else 1000 <= v <= 100000
+
+    def rate_near(self, v):
+        """Nol tushib qolgan yoki ortiqcha yozilgan kursning to'g'risi: 1200 -> 12000, 120000 -> 12000."""
+        return next((x for x in (v * 10, v / 10) if self.rate_ok(x)), None)
+
     def set_own_rate(self, uid, v):
         """v=None — Markaziy bank kursiga qaytish. False — bunday kurs bo'lmaydi (adashib yozilgan)."""
-        mb = self.rate("USD")[0]
-        if v is not None and not (mb / 2 <= v <= mb * 2 if mb else 1000 <= v <= 100000):
+        if v is not None and not self.rate_ok(v):
             return False
         self.x("UPDATE users SET rate=? WHERE id=?", v, uid)
         self.log(uid, "rate", None, [v])

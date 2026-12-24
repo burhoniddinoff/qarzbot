@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 
 import report
 from core import SIGN, Store
-from parse import parse_cash, parse_rate
+from parse import parse_cash, parse_own, parse_rate
 
 
 def test_parse():
@@ -45,6 +45,47 @@ def test_random():
         assert st.summary(1)["total"]["USD"] == total + 700, seed
         assert "UZS" not in st.cash(1)
     N["ok"] += 1
+
+
+def test_own():
+    """Tabiiy gaplar: o'zidagi pul (kursi bilan) qarz yozuvidan ajraladi."""
+    f = lambda x: (lambda r: r and ([(float(a), c) for a, c, _ in r[0][1]], r[1]))(parse_own(x))  # noqa: E731
+    for x, w in [("Ozimdagi pul 12 000 000 so'm kurs 1200 dan", ([(12e6, "UZS")], 1200)), ("ozimda 12 mln bor kursi 12 000 dan", ([(12e6, None)], 12000)),
+                 ("menda 12 mln bor 1$ = 12000", ([(12e6, None)], 12000)), ("naqd pulim 12 mln, 12000 kursda", ([(12e6, None)], 12000)),
+                 ("mendagi pul 500$", ([(500, "USD")], None)), ("kartamdagi pul 5 mln", ([(5e6, None)], None)), ("balansim 500$", ([(500, "USD")], None)),
+                 ("jami pulim 12 mln so'm va 300$", ([(12e6, "UZS"), (300, "USD")], None)), ("shaxsiy pulim 500$", ([(500, "USD")], None))]:
+        ok(f(x) == w, x)
+    for x in ("menda Alining 500$ bor", "Ali 500$ berdim kurs 12000", "O'zim Aliga 500$ berdim", "Ali o'zimdan 500$ oldi", "Hisobchi 500k berdim",
+              "Alidan 500$ oldim kartamga", "kurs puli Ali 500k berdim"):
+        ok(f(x) is None, "qarz yozuvi: " + x)
+    for x in ("kurs 12000 dan", "kursni 12000 qil", "dollar kursi 12 000"):
+        ok(parse_rate(x) == ("set", 12000), x)
+
+
+async def test_own_bot():
+    uid, st = 78, B.st
+    st.upsert_user(uid, "Gap", None, allowed=1)
+    st.set_rate(B.today().isoformat(), "USD", 12065)
+    c = Client(uid, "Gap")
+    await c.say("Ali 700$ berdim")
+    await c.say("Vali akadan 800$ oldim")
+    await c.say("Ozimdagi pul 12 000 000 so'm kurs 1200 dan")
+    t = "\n".join(d.get("text") or "" for _, d in c.s.out)       # ikkita xabar: pul va kurs savoli
+    ok(st.cash(uid)["UZS"]["amount"] == 12000000 and "<b>12 000 so'm</b> demoqchimisiz" in t, "pul yozildi, kurs so'raldi")
+    ok(not st.rate_of(uid)[2] and len(st.people(uid)) == 2, "noto'g'ri kurs yozilmadi, yangi odam ochilmadi")
+    t = await c.press("Ha, 1$ = 12 000")
+    ok(st.rate_of(uid) == (12000, None, True) and "+$900" in t, "tugma bilan to'g'risi")
+    t = await c.say("naqd 6 mln\nkurs 12100")
+    ok(st.cash(uid)["UZS"]["amount"] == 6000000 and st.rate_of(uid)[0] == 12100, "ikki qatorda ham")
+    t = await c.say("o'zimda bugungi savdodan 3 mln")
+    await c.press("Bu o'zimdagi pul")
+    ok(st.cash(uid)["UZS"]["amount"] == 3000000, "tushunilmagan gapda ham tugma bor")
+    await c.cb("ce:set")
+    await c.say("kurs 12000")
+    ok(st.rate_of(uid)[0] == 12000 and st.cash(uid)["UZS"]["amount"] == 3000000, "pul so'ralganda kurs yozilsa ham")
+    await c.cb("ce:set")
+    await c.say("12 mln kurs 12200")
+    ok(st.rate_of(uid)[0] == 12200 and st.cash(uid)["UZS"]["amount"] == 12000000, "tugmadan keyin ikkalasi")
 
 
 async def test_rate():
@@ -165,7 +206,8 @@ async def test_bot():
 
 
 if __name__ == "__main__":
-    test_parse(), test_random()
+    test_parse(), test_random(), test_own()
     asyncio.run(test_bot())
     asyncio.run(test_rate())
+    asyncio.run(test_own_bot())
     print("hammasi o'tdi:", N["ok"])

@@ -86,7 +86,7 @@ yozuv ostidagi «Pulimga tegmasin» tugmasi bosiladi.
 
 So'm va dollar aralash bo'lsa, asosiy qoldiq bitta valyutaga keltiriladi. Odatda Markaziy bank kursi olinadi. `kurs 12000` deb
 yozilsa, hisob o'z kursingizda yuradi, `kurs mb` deb yozilsa, bank kursiga qaytadi. Qoldiqni so'mda yoki dollarda ko'rsatish
-tugma bilan almashadi. Qarzlarning o'zi doim o'z valyutasida qoladi.
+tugma bilan almashadi. Pul va kursni bitta gapda yozsa ham bo'ladi: `o'zimdagi pul 12 mln kurs 12000`. Qarzlarning o'zi doim o'z valyutasida qoladi.
 
 ## Daftar (Mini App)
 

@@ -357,11 +357,11 @@ def parse_due_only(text: str, today: date):
 
 
 # ---------- o'zimdagi pul: "naqd 500$", "menda 500$ va 2 mln bor", "kirim 200$ oylik", "naqd -50k bozor"
-R_CASH = re.compile(W + r"(?:naq[dt](?:im|da|imda)?|pulim|menda|o'?zimda|cho'?nta(?:k|g)[a-z']*|hamyon[a-z']*|"
-                    r"qo'?limda|yonimda|kassa(?:m|da|mda)?|karta(?:m|da|mda)?)" + E)
+R_CASH = re.compile(W + r"(?:naq[dt](?:im|da|imda)?|pulim|menda(?:gi)?|o'?zimda(?:gi)?|cho'?nta(?:k|g)[a-z']*|hamyon[a-z']*|"
+                    r"qo'?limda(?:gi)?|yonimda(?:gi)?|(?:kassa|karta)(?:m|(?:m?da(?:gi)?))?|hisobimda(?:gi)?|balans(?:im|imda)?)" + E)
 R_INOUT = re.compile(r"^(?:(kirim|tushum)|(chiqim|xarajat|rasxod))" + E)
 CASH_FILL = {"hozir", "bor", "qoldi", "qolgan", "turibdi", "pul", "pulim", "jami", "va", "hammasi", "da", "mening", "esa",
-             "ham", "naqd", "dollar", "so'm", "som", "sum"}
+             "ham", "naqd", "dollar", "so'm", "som", "sum", "shaxsiy", "o'z", "oz", "umumiy", "bo'ldi", "boldi", "ga", "o'zgardi", "ozgardi"}
 
 
 def parse_cash(text: str, force=None):
@@ -399,26 +399,45 @@ def parse_cash(text: str, force=None):
     return act, amounts, " ".join(orig.get(w, w) for w in words)[:100] or None
 
 
+# kurs: "kurs 12000", "kursi 12 000 dan", "1$ = 12000", "12000 kursda"
+_RN = r"(?<![\d.,])(\d{1,3}(?:[ .,]\d{3})+(?!\d)|\d+(?:[.,]\d+)?)\s*(ming|k)?(?![a-z'])\s*(?:so'm|som|sum)?"
+_RS = r"(?:\s*(?:dan|da|ga|bo'?yicha|bilan|hisobida|deb|bo'?lsin|qil[a-z']*|qo'?y[a-z']*|hisobla[a-z']*)" + E + ")*"
+R_RATE = [re.compile(x) for x in (
+    W + r"(?:dollar\s+)?(?:kurs|курс)(?:i|im|ni|ini|imni)?\s*[:=-]?\s*(?:1\s*(?:\$|dollar)\s*[:=-]?\s*)?" + _RN + _RS,
+    r"(?<![\d.,])(?:1\s*(?:\$|dollar|usd)|\$\s*1)\s*[:=-]\s*" + _RN + _RS,
+    _RN + r"\s*(?:dan\s+|lik\s+|li\s+)?kurs(?:i|da|dan|ida|idan)?(?:\s+(?:bilan|bo'?yicha))?" + E)]
+
+
+def _rate_num(num, ming):
+    n = num.replace(" ", "")
+    v = float(re.sub(r"[.,]", "", n) if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", n) else n.replace(",", "."))
+    return v * 1000 if ming or v < 1000 else v
+
+
 def parse_rate(text: str, force=False):
-    """O'z kursi: "kurs 12000", "kurs 12 050", "1$ = 12000", "kurs mb" -> ("set", son) | ("mb", None) | ("show", None) yoki None."""
-    s = norm(text).lower().strip()
-    k = re.match(r"(?:kursim|kurs|курс)(?=[\s:=]|$)[\s:=]*", s)
-    s = s[k.end():] if k else s
-    d = re.match(r"1\s*(?:\$|dollar|usd)\s*(=|:|-)?\s*", s) or re.match(r"\$\s*1\s*(=|:|-)\s*", s)
-    if d and (k or force or d.group(1)):
-        s = s[d.end():]
-    elif not k and not force:
-        return None
-    if not s:
-        return ("show", None) if k else None
-    if re.fullmatch(r"(?:mb|markaziy bank|markaziy|bank|avto)(?: kursi)?", s):
+    """Butun gap kurs haqida bo'lsa: ("set", son) | ("mb", None) | ("show", None), aks holda None. force — kurs so'ralgandan keyin."""
+    s = norm(text).lower().strip(" .!?")
+    if re.fullmatch(r"(?:dollar\s+)?(?:kurs|курс)(?:i|im)?", s):
+        return "show", None
+    if re.fullmatch(r"(?:(?:kurs|курс)[a-z]*\s*[:=-]?\s*)?(?:mb|markaziy bank|markaziy|bank|avto)(?:\s+kursi?)?", s) and (force or "k" in s and "urs" in s):
         return "mb", None
-    m = re.fullmatch(r"(\d[\d ]*(?:[.,]\d+)*)\s*(ming|k)?\s*(?:so'm|som|sum)?", s)
-    if not m:
-        return None                                      # "kurs puli Ali 500k berdim" — oddiy yozuv
-    n = m.group(1).replace(" ", "")
-    v = float(re.sub(r"[.,]", "", n) if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", n) else n.replace(",", ".", 1).replace(",", ""))
-    return "set", v * 1000 if m.group(2) or v < 1000 else v
+    for rx in R_RATE + ([re.compile(_RN + _RS)] if force else []):
+        m = rx.fullmatch(s)
+        if m:
+            return "set", _rate_num(*m.groups())
+    return None
+
+
+def parse_own(text: str, force=None):
+    """O'zidagi pul, shu gapda kurs ham bo'lishi mumkin: "o'zimdagi pul 12 mln kurs 12000 dan" -> (parse_cash natijasi, kurs) yoki None."""
+    raw = norm(text)
+    for rx in R_RATE:
+        m = rx.search(raw.lower())
+        cash = parse_cash((raw[:m.start()] + " " + raw[m.end():]).strip(" ,;"), force) if m else None
+        if cash:
+            return cash, _rate_num(*m.groups())
+    cash = parse_cash(text, force)
+    return (cash, None) if cash else None
 
 
 def parse_plan_only(text: str, today: date):

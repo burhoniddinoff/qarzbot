@@ -24,7 +24,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, FSInput
 
 from core import (CURS, SIGN, Store, bal_lines, bal_short, build_plan, commit_batch, days_left, days_word, decide, dfmt,
                   due_stage, fmt, kind_text, now, per_minor, plan_batch, plan_sign, to_minor, today)
-from parse import add_months, name_guess, parse, parse_cash, parse_due_only, parse_plan_only, parse_rate
+from parse import R_CASH, add_months, name_guess, norm, parse, parse_due_only, parse_own, parse_plan_only, parse_rate
 from report import build_xlsx, month_name, month_text, pay_lines, shift
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +71,7 @@ Jadval o'zi tuziladi, har to'lovdan oldin eslatma keladi, qaytgan pul eng yaqin 
 <code>naqd 500$</code> — hozir menda shuncha bor (<code>naqd 500$ va 2 mln</code> ham bo'ladi)
 <code>kirim 200$ oylik</code>, <code>chiqim 50k bozor</code>
 Keyin qarz bersangiz yoki pul qaytsa, bu summa o'zi o'zgaradi.
+<code>o'zimdagi pul 12 mln kurs 12000</code> — ikkalasi birdan ham bo'ladi
 <code>kurs 12000</code> — so'm va dollarni o'z kursingizda qo'shish (<code>kurs mb</code> — yana Markaziy bank)
 
 <b>Summa:</b> 500k, 500 ming, 1,5 mln, 2 500 000, $200, 200 dollar
@@ -226,7 +227,11 @@ def rate_apply(uid, parsed):
     act, v = parsed
     if act == "set" and not st.set_own_rate(uid, v):
         AWAIT[uid] = ("kurs", 0)
-        return f"🤔 1$ = {fmt(round(v), 'UZS')} — bu kursga o'xshamaydi. " + KURS_ASK, None
+        t, near = f"🤔 1$ = {fmt(round(v), 'UZS')} — bu kursga o'xshamaydi.", st.rate_near(v)
+        if near:
+            return (f"{t} <b>{fmt(round(near), 'UZS')}</b> demoqchimisiz?",
+                    kb([(f"✅ Ha, 1$ = {fmt(round(near), 'UZS')}", f"kr:v:{round(near)}")], [("✏️ Boshqa kurs", "kr:set")]))
+        return f"{t} " + KURS_ASK, None
     if act == "mb":
         st.set_own_rate(uid, None)
     return rate_view(uid, {"set": "✅ Kursingiz saqlandi", "mb": "✅ Yana Markaziy bank kursi, har kuni o'zi yangilanadi"}.get(act))
@@ -257,6 +262,16 @@ def cash_view(uid, head=None, undo=None):
     lines += total_lines(uid, s)
     return "\n".join(lines), kb([("↩️ Bekor qilish", f"cu:{undo}")] if undo else None, [("✏️ Yangilash", "ce:set")] + ([("💱 Kurs", "kr")] if s["both"] else []),
                                 [("➕ Kirim", "ce:in"), ("➖ Chiqim", "ce:out")], [("🚫 Pulimni yuritmaslik", "cz")] if not undo else None)
+
+
+def own_apply(uid, own):
+    """parse_own natijasi -> javoblar ro'yxati. Kurs g'alati bo'lsa pul baribir yoziladi, kurs alohida so'raladi."""
+    cash, v = own
+    good = v is not None and st.set_own_rate(uid, v)
+    t, k = cash_apply(uid, cash)
+    if good and "sizning kursingiz" not in t:
+        t += f"\n💱 1$ = {rate_text(uid)}"
+    return [(t, k)] + ([rate_apply(uid, ("set", v))] if v is not None and not good else [])
 
 
 def cash_apply(uid, parsed):
@@ -644,15 +659,16 @@ def save(d, kind, minor, cur, bal, note=None, nocash=0):
 async def handle_text(m: Message, text: str, photo=None):
     uid = m.from_user.id
     lines = [ln for ln in text.splitlines() if ln.strip()]
+    own = None if photo else parse_own(" ".join(lines))
+    if own and (len(lines) == 1 or own[0][0] == "set"):      # "naqd 12 mln / kurs 12000" ikki qatorda ham bo'ladi
+        for t, k in own_apply(uid, own):
+            await m.answer(t, reply_markup=k)
+        return
     if len(lines) > 1:
         return await start_batch(m, uid, text)
     kurs = None if photo else parse_rate(text)
     if kurs:
         t, k = rate_apply(uid, kurs)
-        return await m.answer(t, reply_markup=k)
-    cash = None if photo else parse_cash(text)
-    if cash:
-        t, k = cash_apply(uid, cash)
         return await m.answer(t, reply_markup=k)
     d, e, mt = new_draft(uid, text, photo)
     if e.amount is None:
@@ -666,6 +682,9 @@ async def handle_text(m: Message, text: str, photo=None):
     t, k, oid = advance(d, tok)
     if oid is not None:
         PEND.pop(tok, None)
+    elif k and not e.action and R_CASH.search(norm(text).lower()):      # "o'zimda ..." deyilgan, lekin gap to'liq tushunilmadi
+        own = token({"uid": uid, "cash": ("set", [(e.amount, e.cur, False)], None)})
+        k = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💵 Bu o'zimdagi pul", callback_data=f"cy:{own}:ok")]] + k.inline_keyboard)
     await m.answer(t, reply_markup=k)
 
 
@@ -969,14 +988,16 @@ async def plan_input(m: Message, uid, kind, val, text):
             return False
         t, k = rate_apply(uid, parsed)
     elif kind == "cash":
-        parsed = parse_cash(text, val)
+        parsed = parse_own(text, val)
         if not parsed:
-            if not e.amount:                           # umuman boshqa gap — odatdagi yo'l bilan ko'rilsin
+            if not e.amount or parse_rate(text):                           # umuman boshqa gap — odatdagi yo'l bilan ko'rilsin
                 return False
             AWAIT[uid] = (kind, val)
             await m.answer("🤔 Tushunmadim. " + CASH_ASK[val])
             return True
-        t, k = cash_apply(uid, parsed)
+        *first, (t, k) = own_apply(uid, parsed)
+        for x, y in first:
+            await m.answer(x, reply_markup=y)
     elif kind == "imove":
         d, it = parse_due_only(text, today()), st.item(uid, val)
         if not d or d < today():
@@ -1090,6 +1111,10 @@ async def route(c: CallbackQuery, uid, cmd, a):
             return await c.message.answer(KURS_ASK)
         if act in CURS:
             st.set_main_cur(uid, act)
+        if act == "v":
+            AWAIT.pop(uid, None)
+            t, k = rate_apply(uid, ("set", float(a[2])))
+            return await edit(c, t, k)
         t, k = rate_apply(uid, ("mb", None)) if act == "mb" else rate_view(uid)
         return await (edit(c, t, k) if act else c.message.answer(t, reply_markup=k))
     if cmd == "ce" and a[1] in CASH_ASK:
@@ -1100,7 +1125,7 @@ async def route(c: CallbackQuery, uid, cmd, a):
         if not pd or pd["uid"] != uid:
             return await edit(c, "⌛ Bu so'rov eskirgan — qaytadan yozing.")
         act, amounts, note = pd["cash"]
-        fix = (lambda v: (v * 1000, "UZS", False)) if a[2] == "k" else (lambda v: (v, "USD", False))
+        fix = (lambda v: (v * 1000, "UZS", False)) if a[2] == "k" else (lambda v: (v, "USD", False))      # "ok" — hammasi aniq
         t, k = cash_apply(uid, (act, [fix(x[0]) if x[2] else x for x in amounts], note))
         return await edit(c, t, k)
     if cmd == "cu":
