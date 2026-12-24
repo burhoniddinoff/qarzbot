@@ -25,7 +25,13 @@ Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu 
   yopadi, jadval qoldig'i umumiy qoldiqdan oshmaydi. Shu sabab bekor qilish va tahrirlashda alohida tuzatish kerak emas.
 - `people.due` jadvalli odamda doim keyingi to'lov sanasi (`plan_due = 1`), shuning uchun ro'yxat va saralash o'zgarmagan.
 
+## O'zidagi pul qanday hisoblanadi
+- `cash` jadvali: `set` (hozir shuncha bor), `in` / `out` (kirim, chiqim), `off` (yuritilmasin), har valyutaga alohida.
+- `Store.cash()` = oxirgi `set` + undan keyingi kirim/chiqim va qarz yozuvlari. Eski sanali yozuvlar va `ops.nocash = 1`
+  (mol bilan berilgan, boshlang'ich qoldiq, tuzatish) hisobga kirmaydi.
+
 ## Sinovlar
+- `python tests/test_cash.py` — o'zidagi pul va asosiy qoldiq.
 - `python tests/test_plan.py` — bo'lib to'lash, eslatma, hisobot, Excel (tarmoqqa chiqmaydi, vaqtinchalik baza).
 - `python tests/dev_web.py` — Mini App'ni brauzerda ko'rish, namuna baza bilan: http://localhost:8067
 

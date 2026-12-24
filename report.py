@@ -101,6 +101,11 @@ def month_text(st: Store, uid, ym):
     for mark, t, (was, now_) in (("🟢", "Sizga qarz", d["haq"]), ("🔴", "Siz qarzsiz", d["qarz"])):
         if was or now_:
             lines.append(f"{mark} {t}: <b>{money(now_) or 0}</b>" + ("" if was == now_ else f" (oy boshida {money(was) or 0})"))
+    s = st.summary(uid)
+    if s["cash"] and ym >= shift(cur_m, -1):
+        lines += ([] if ym == cur_m else ["<b>Hozir</b>"]) + [
+            "💵 O'zingizda: <b>" + (" + ".join(("−" if v < 0 else "") + fmt(v, c) for c, v in s["cash"].items())) + "</b>",
+            f"💰 Asosiy qoldiq: <b>{st.in_total(s['total'])}</b>"]
     if ym >= shift(cur_m, -1):                      # kelgusi to'lovlar faqat eng yangi hisobotlarda
         nxt = shift(ym, 1)
         a, b = month_range(nxt)
@@ -182,12 +187,22 @@ def build_xlsx(st: Store, uid, pid=None):
         rows.append([p["name"], major(max(u, 0), "UZS"), major(max(d, 0), "USD"), major(max(-u, 0), "UZS"), major(max(-d, 0), "USD"),
                      date.fromisoformat(p["due"]) if p["due"] and b else None, state, st.count_ops(uid, p["id"])])
     rows.sort(key=lambda r: (r[6] == "Yopiq", r[0].lower()))
-    _sheet(wb, "Umumiy", ["Ism", "Sizga qarz, so'm", "Sizga qarz, $", "Siz qarzsiz, so'm", "Siz qarzsiz, $", "Muddat / keyingi to'lov",
+    ws = _sheet(wb, "Umumiy", ["Ism", "Sizga qarz, so'm", "Sizga qarz, $", "Siz qarzsiz, so'm", "Siz qarzsiz, $", "Muddat / keyingi to'lov",
                           "Holat", "Yozuvlar"], rows, [26, 18, 14, 18, 14, 17, 17, 11],
            {2: NUM["UZS"], 3: NUM["USD"], 4: NUM["UZS"], 5: NUM["USD"]},
            None if pid else ["JAMI", major(tot["hu"], "UZS"), major(tot["hd"], "USD"), major(tot["qu"], "UZS"), major(tot["qd"], "USD"),
                              None, None, len(ops)],
            f"{who or 'Qarz daftari'} — {dfmt(today())} holati")
+
+    s = st.summary(uid)
+    if not pid and s["cash"]:                        # jadval ostida: haq − qarz + o'zidagi pul
+        at = ws.max_row + 2
+        for i, (t, d) in enumerate((("", None), ("Haq − qarz", s["net"]), ("O'zimdagi pul", s["cash"]), ("ASOSIY QOLDIQ", s["total"]))):
+            for j, v in enumerate([t, "so'm", "$"] if d is None else [t, major(d.get("UZS", 0), "UZS") or 0, major(d.get("USD", 0), "USD") or 0], 1):
+                c = ws.cell(at + i, j, v)
+                c.font = Font(bold=i in (0, 3), size=12 if i == 3 else 11, color=RED if isinstance(v, (int, float)) and v < 0 else None)
+                if d is not None and j > 1:
+                    c.number_format = NUM["UZS"] if j == 2 else NUM["USD"]
 
     rows, run = [], {}
     for o in ops:

@@ -98,6 +98,21 @@ input{font:inherit;color:var(--text)}
 .ot{font-weight:600;font-size:14.5px}
 .on2{font-size:12.5px;color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .oa{font-weight:700;white-space:nowrap;grid-row:span 2}
+/* o'zimdagi pul */
+.tile.cash{grid-column:1/-1;position:relative}
+.tile.cash b{color:var(--ok)}
+.tile.cash em{position:absolute;right:12px;top:50%;transform:translateY(-50%);font-style:normal;font-size:13.5px;font-weight:600;color:var(--link)}
+.tile.cash.none{border-style:dashed}
+.tile.cash.none b{color:var(--link);font-size:15px;white-space:normal}
+.sub b{color:var(--text)}
+.sheet-panel .seg{margin:0 0 12px;background:var(--sec)}
+.sheet-panel .seg button.on{background:var(--btn);color:var(--btn-t)}
+.sheet-panel #sn{margin-top:8px}
+.sheet-panel .preview{margin-top:10px;background:var(--sec)}
+.sheet-panel .mhead{padding:12px 0 4px}
+.mv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;font-size:14px}
+.mv span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chk small{display:block;font-size:12.5px;color:var(--hint);font-variant-numeric:tabular-nums}
 /* bo'lib to'lash */
 .chip.pay{background:rgba(29,91,211,.1);color:var(--text)}
 .plan{padding:14px 14px 14px}

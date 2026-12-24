@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, user_id INTEGER NOT NUL
   prev_due TEXT, created TEXT, deleted TEXT);
 CREATE TABLE IF NOT EXISTS plan_items(id INTEGER PRIMARY KEY, plan_id INTEGER NOT NULL, day TEXT NOT NULL,
   amount INTEGER NOT NULL, stage TEXT);
+CREATE TABLE IF NOT EXISTS cash(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, cur TEXT NOT NULL, kind TEXT NOT NULL,
+  amount INTEGER NOT NULL, note TEXT, day TEXT NOT NULL, after_op INTEGER NOT NULL, created TEXT, deleted TEXT);
+CREATE INDEX IF NOT EXISTS cash_u ON cash(user_id, cur);
 CREATE INDEX IF NOT EXISTS plans_up ON plans(user_id, person_id);
 CREATE INDEX IF NOT EXISTS plan_items_p ON plan_items(plan_id);
 CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, ts TEXT, user_id INTEGER, action TEXT, ref INTEGER, data TEXT);
@@ -234,6 +237,8 @@ class Store:
         self.db.executescript(SCHEMA)
         if "plan_due" not in [r["name"] for r in self.q("PRAGMA table_info(people)")]:
             self.x("ALTER TABLE people ADD COLUMN plan_due INTEGER DEFAULT 0")   # 1 = muddatni jadval qo'ygan
+        if "nocash" not in [r["name"] for r in self.q("PRAGMA table_info(ops)")]:
+            self.x("ALTER TABLE ops ADD COLUMN nocash INTEGER DEFAULT 0")        # 1 = o'zidagi pulga ta'sir qilmaydi
 
     def q(self, sql, *a):
         return self.db.execute(sql, a).fetchall()
@@ -303,10 +308,10 @@ class Store:
 
     # ---------- yozuvlar
     def add_op(self, uid, pid, kind, minor, cur, day=None, due=None, note=None, photo=None, src=None, grp=None,
-               new_person=0):
-        oid = self.x("INSERT INTO ops(user_id,person_id,kind,amount,cur,day,due,note,photo,src,grp,new_person,created)"
-                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", uid, pid, kind, minor, cur, (day or today()).isoformat(),
-                     due.isoformat() if due else None, note, photo, src, grp, new_person,
+               new_person=0, nocash=0):
+        oid = self.x("INSERT INTO ops(user_id,person_id,kind,amount,cur,day,due,note,photo,src,grp,new_person,nocash,created)"
+                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", uid, pid, kind, minor, cur, (day or today()).isoformat(),
+                     due.isoformat() if due else None, note, photo, src, grp, new_person, int(bool(nocash)),
                      now().isoformat(timespec="seconds"))
         self.log(uid, "op_add", oid, [pid, kind, minor, cur, src])
         if due and kind in ("lend", "borrow") and self.next_pay(uid, pid):
@@ -567,6 +572,59 @@ class Store:
             out += [dict(day=d, pid=p["id"], name=p["name"], cur=c, amount=v) for d, c, v in rows if lo <= d <= hi]
         return sorted(out, key=lambda r: (r["day"], r["name"].lower()))
 
+    # ---------- o'zidagi pul
+    def cash_add(self, uid, kind, cur, minor, note=None):
+        """kind: set — hozir shuncha bor; in / out — kirim, chiqim; off — bu valyutada yuritilmasin."""
+        if kind in ("in", "out") and cur not in self.cash(uid):
+            self.cash_add(uid, "set", cur, 0, "auto")
+        after = self.one("SELECT COALESCE(MAX(id),0) m FROM ops WHERE user_id=?", uid)["m"]
+        cid = self.x("INSERT INTO cash(user_id,cur,kind,amount,note,day,after_op,created) VALUES(?,?,?,?,?,?,?,?)", uid, cur, kind,
+                     minor, note, today().isoformat(), after, now().isoformat(timespec="seconds"))
+        self.log(uid, "cash_" + kind, cid, [cur, minor, note])
+        return cid
+
+    def cash_undo(self, uid, cid):
+        """Oxirgi pul yozuvini bekor qiladi (oldingi holat o'zi qaytadi)."""
+        r = self.one("SELECT * FROM cash WHERE id=? AND user_id=? AND deleted IS NULL", cid, uid)
+        if r:
+            self.x("UPDATE cash SET deleted=? WHERE id=? OR (id=? AND note='auto' AND user_id=?)",
+                   now().isoformat(timespec="seconds"), cid, cid - 1, uid)
+            self.log(uid, "cash_undo", cid)
+        return r
+
+    def cash(self, uid):
+        """{valyuta: {amount, day, moves}} — faqat summasi kiritilgan valyutalar.
+        Oxirgi kiritilgan summa + undan keyingi kirim/chiqim va qarz yozuvlari: berilgan pul kamaytiradi, olingani ko'paytiradi.
+        Eski sanali va «ta'sir qilmasin» deyilgan yozuvlar hisobga kirmaydi. Bekor qilish/tahrirlashda o'zi to'g'rilanadi."""
+        out = {}
+        for cur in CURS:
+            s = self.one("SELECT * FROM cash WHERE user_id=? AND cur=? AND kind IN ('set','off') AND deleted IS NULL "
+                         "ORDER BY id DESC LIMIT 1", uid, cur)
+            if not s or s["kind"] == "off":
+                continue
+            moves = [(r["created"], r["amount"] if r["kind"] == "in" else -r["amount"], r["note"] or ("kirim" if r["kind"] == "in" else "chiqim"), None)
+                     for r in self.q("SELECT * FROM cash WHERE user_id=? AND cur=? AND kind IN ('in','out') AND deleted IS NULL AND id>?",
+                                     uid, cur, s["id"])]
+            moves += [(o["created"], -SIGN[o["kind"]] * o["amount"], o["name"], o["id"]) for o in
+                      self.q("SELECT o.*, p.name FROM ops o JOIN people p ON p.id=o.person_id WHERE o.user_id=? AND o.cur=? AND o.id>? "
+                             "AND o.day>=? AND o.nocash=0 AND o.deleted IS NULL AND p.deleted IS NULL", uid, cur, s["after_op"], s["day"])]
+            moves.sort(key=lambda m: m[0])
+            out[cur] = {"amount": s["amount"] + sum(m[1] for m in moves), "day": s["day"], "moves": moves, "after": s["after_op"]}
+        return out
+
+    def set_nocash(self, uid, oids, flag=1):
+        """Yozuv o'zidagi pulga ta'sir qilsin/qilmasin (masalan nasiyaga mol berilgan yoki eski qarz kiritilgan)."""
+        for oid in oids:
+            self.x("UPDATE ops SET nocash=? WHERE id=? AND user_id=?", int(flag), oid, uid)
+        self.log(uid, "nocash", None, [list(oids), int(flag)])
+
+    def in_total(self, d, sign=True):
+        """{valyuta: summa} -> bitta matn: ikki valyuta bo'lsa MB kursida so'mga keltiriladi."""
+        used, r = [c for c in CURS if d.get(c)], self.rate("USD")[0]
+        if len(used) == 2 and r:
+            return fmt(d["UZS"] + round(d["USD"] / 100 * r), "UZS", sign=sign)
+        return " ".join(fmt(d[c], c, sign=sign) for c in used) or "0"
+
     # ---------- kurs
     def rate(self, cur="USD"):
         r = self.one("SELECT day, rate FROM rates WHERE cur=? ORDER BY day DESC LIMIT 1", cur)
@@ -629,7 +687,10 @@ class Store:
                 d = days_left(p["due"])
                 over += d < 0
                 soon += 0 <= d <= 7
-        return {"haq": haq, "qarz": qarz, "nh": nh, "nq": nq, "over": over, "soon": soon}
+        cash = {c: v["amount"] for c, v in self.cash(uid).items()}
+        net = {c: haq.get(c, 0) - qarz.get(c, 0) for c in CURS}
+        return {"haq": haq, "qarz": qarz, "nh": nh, "nq": nq, "over": over, "soon": soon, "cash": cash, "net": net,
+                "total": {c: net[c] + cash.get(c, 0) for c in CURS}}
 
     def backup(self, path):
         dst = sqlite3.connect(path)

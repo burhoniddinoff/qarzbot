@@ -24,7 +24,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, FSInput
 
 from core import (CURS, SIGN, Store, bal_lines, bal_short, build_plan, commit_batch, days_left, days_word, decide, dfmt,
                   due_stage, fmt, kind_text, now, per_minor, plan_batch, plan_sign, to_minor, today)
-from parse import add_months, name_guess, parse, parse_due_only, parse_plan_only
+from parse import add_months, name_guess, parse, parse_cash, parse_due_only, parse_plan_only
 from report import build_xlsx, month_name, month_text, pay_lines, shift
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,14 +42,14 @@ def E(v):
 
 
 PEND = {}       # token -> {"uid", "ts", ...}  (qoralama yoki import; xotirada)
-AWAIT = {}      # uid -> (holat, qiymat): due / name / dname / bname / ipay / imove / plan
+AWAIT = {}      # uid -> (holat, qiymat): due / name / dname / bname / ipay / imove / plan / cash
 
 SHORT = {"lend": "⬆️ berdingiz", "borrow": "⬇️ oldingiz", "repaid": "↩️ qaytardi", "i_repaid": "↪️ qaytardingiz"}
-MENU = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📊 Holat"), KeyboardButton(text="📒 Odamlar")],
+MENU = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📊 Holat"), KeyboardButton(text="📒 Odamlar"), KeyboardButton(text="💵 Pulim")],
                                      [KeyboardButton(text="⏰ Muddatlar"), KeyboardButton(text="🗓 Hisobot")],
                                      [KeyboardButton(text="📄 Excel"), KeyboardButton(text="❓ Yordam")]],
                            resize_keyboard=True, input_field_placeholder="Masalan: Ali 500k berdim")
-MENU_V = "2"                   # tugmalar o'zgarsa oshiriladi — har kimga keyingi xabarida yangi menyu boradi
+MENU_V = "3"                   # tugmalar o'zgarsa oshiriladi — har kimga keyingi xabarida yangi menyu boradi
 HELP = """<b>Qanday yoziladi</b> — oddiy gap bilan:
 <code>Ali 500k berdim</code> — Ali sizga qarz
 <code>Validan 200$ oldim</code> — siz Valiga qarz
@@ -66,6 +66,11 @@ HELP = """<b>Qanday yoziladi</b> — oddiy gap bilan:
 <code>Ali 1000$ berdim oyiga 200$ dan</code>
 <code>Ali 1000$ berdim 24.06 gacha har oy bo'lib</code>
 Jadval o'zi tuziladi, har to'lovdan oldin eslatma keladi, qaytgan pul eng yaqin sanadan yopib boradi. Eski qarzni ham bo'lish mumkin: odam kartasida «📆 Bo'lib to'lash».
+
+<b>O'zingizdagi pul</b> — asosiy qoldiqni bilish uchun (haq − qarz + pulingiz):
+<code>naqd 500$</code> — hozir menda shuncha bor (<code>naqd 500$ va 2 mln</code> ham bo'ladi)
+<code>kirim 200$ oylik</code>, <code>chiqim 50k bozor</code>
+Keyin qarz bersangiz yoki pul qaytsa, bu summa o'zi o'zgaradi.
 
 <b>Summa:</b> 500k, 500 ming, 1,5 mln, 2 500 000, $200, 200 dollar
 <b>Muddat:</b> 20.12 gacha, ertaga, 1 haftaga, 2 oyga, yanvar oxiri
@@ -149,9 +154,89 @@ def op_view(uid, oid, before=None, head="✅ <b>Yozildi</b>"):
         elif before * after < 0:
             lines.append("⚠️ Qoldiq teskari tomonga o'tdi — tekshirib ko'ring")
     lines += ["━━━━━━━━━━"] + bal_lines(name, b)
+    csh = cash_effect(uid, o)
+    if csh:
+        lines.append(csh[0])
     return "\n".join(lines), kb([("↩️ Bekor qilish", f"u:{oid}"), ("📆 Jadval", f"v:{p['id']}") if nx else ("📅 Muddat", f"d:{p['id']}")],
                                 [("📆 Bo'lib to'lash", f"pn:{p['id']}:{o['cur']}")] if not nx and b.get(o["cur"]) and o["kind"] in ("lend", "borrow") else None,
-                                [(f"👤 {p['name'][:28]}", f"c:{p['id']}")])
+                                [(f"👤 {p['name'][:28]}", f"c:{p['id']}")] + ([csh[1]] if csh else []))
+
+
+# ---------- o'zidagi pul
+def cash_effect(uid, o):
+    """Yozuv o'zidagi pulga qanday ta'sir qilgani: (matn, tugma) yoki None (pul kiritilmagan / eski sanali yozuv)."""
+    c = st.cash(uid).get(o["cur"])
+    if not c or o["id"] <= c["after"] or o["day"] < c["day"]:
+        return None
+    if o["nocash"]:
+        return f"💵 O'zingizda: {fmt_cash(c['amount'], o['cur'])} (bu yozuv hisoblanmadi)", ("💵 Pulimdan hisobla", f"nc:{o['id']}")
+    return (f"💵 O'zingizda: <b>{fmt_cash(c['amount'], o['cur'])}</b> ({fmt(-SIGN[o['kind']] * o['amount'], o['cur'], sign=True)})",
+            ("💵 Pulimga tegmasin", f"nc:{o['id']}"))
+
+
+def fmt_cash(v, cur):
+    return ("−" if v < 0 else "") + fmt(v, cur)
+
+
+def cash_line(uid):
+    c = st.cash(uid)
+    return "💵 O'zingizda: <b>" + " + ".join(fmt_cash(c[x]["amount"], x) for x in CURS if x in c) + "</b>" if c else None
+
+
+def total_lines(s):
+    """Haq − qarz va (pul kiritilgan bo'lsa) asosiy qoldiq."""
+    r, rday = rate_usd()
+    both = all(s["haq"].get(c) or s["qarz"].get(c) or s["cash"].get(c) for c in CURS)
+    if s["cash"]:
+        out = [f"⚖️ Haq − qarz: {st.in_total(s['net'])}", f"💰 <b>Asosiy qoldiq: {st.in_total(s['total'])}</b>"]
+    else:
+        out = [f"💰 Sof: <b>{st.in_total(s['net'])}</b>"]
+    return out + ([f"     (1$ = {fmt(round(r), 'UZS')}, MB {dfmt(rday)})"] if both and r else [])
+
+
+CASH_ASK = {"set": "✍️ Hozir o'zingizda qancha pul bor? Yozing: <code>500$</code>, <code>2 mln</code> yoki <code>500$ va 2 mln</code>",
+            "in": "➕ Qancha kirim bo'ldi? Yozing: <code>200$ oylik</code>", "out": "➖ Qancha chiqim bo'ldi? Yozing: <code>50k bozor</code>"}
+
+
+def cash_view(uid, head=None, undo=None):
+    c, s = st.cash(uid), st.summary(uid)
+    if not c:
+        return ("💵 <b>O'zingizdagi pul</b> hali kiritilmagan.\nKiritsangiz, <b>asosiy qoldiq</b> chiqadi: "
+                "sizga qarzlar − sizning qarzingiz + o'zingizdagi pul.\n\n" + CASH_ASK["set"]), \
+            kb([("💵 Pulimni kiritaman", "ce:set")])
+    lines = ([head, ""] if head else []) + ["💵 <b>O'zingizdagi pul</b>"]
+    lines += [f"     <b>{fmt_cash(c[x]['amount'], x)}</b>" for x in CURS if x in c]
+    if any(v["amount"] < 0 for v in c.values()):
+        lines.append("⚠️ Manfiy chiqdi — qaysidir kirim yozilmagan. «Yangilash» bilan hozirgi summani kiriting.")
+    moves = sorted(((m, x) for x in c for m in c[x]["moves"]), key=lambda t: t[0][0])
+    if moves:
+        lines += ["", "<b>Oxirgi harakatlar:</b>"]
+        lines += [f"{m[0][8:10]}.{m[0][5:7]} {fmt(m[1], x, sign=True)} · {E(m[2][:40])}" for m, x in moves[-7:][::-1]]
+    lines.append("━━━━━━━━━━")
+    for mark, t, k in (("🟢", "Sizga qarz", "haq"), ("🔴", "Siz qarzsiz", "qarz")):
+        if s[k]:
+            lines.append(f"{mark} {t}: " + " + ".join(fmt(s[k][x], x) for x in CURS if s[k].get(x)))
+    lines += total_lines(s)
+    return "\n".join(lines), kb([("↩️ Bekor qilish", f"cu:{undo}")] if undo else None, [("✏️ Yangilash", "ce:set")],
+                                [("➕ Kirim", "ce:in"), ("➖ Chiqim", "ce:out")], [("🚫 Pulimni yuritmaslik", "cz")] if not undo else None)
+
+
+def cash_apply(uid, parsed):
+    """parse_cash natijasini yozadi; birligi noaniq bo'lsa so'raydi. -> (matn, tugmalar)"""
+    act, amounts, note = parsed
+    bad = next((a for a in amounts if a[2]), None)
+    if bad:
+        tok, a = token({"uid": uid, "cash": parsed}), bad[0]
+        return (f"💵 «{a}» — qaysi summa?", kb([(fmt(to_minor(a * 1000, "UZS"), "UZS"), f"cy:{tok}:k"),
+                                                (fmt(to_minor(a, "USD"), "USD"), f"cy:{tok}:usd")]))
+    sums = {}
+    for a, cur, _ in amounts:
+        for c in [cur] if cur else (list(st.cash(uid)) or ["UZS"]) if a == 0 else ["UZS"]:
+            sums[c] = sums.get(c, 0) + to_minor(a, c)
+    ids = [st.cash_add(uid, act, c, v, note) for c, v in sums.items()]
+    what = " + ".join(fmt(v, c) for c, v in sums.items())
+    head = {"set": "✅ <b>Pulingiz yangilandi</b>", "in": f"➕ <b>Kirim: {what}</b>", "out": f"➖ <b>Chiqim: {what}</b>"}[act]
+    return cash_view(uid, head + (f" · {E(note)}" if note else ""), "-".join(map(str, ids)))
 
 
 # ---------- bo'lib to'lash ko'rinishlari
@@ -360,7 +445,6 @@ def list_view(uid, page=0, closed=False):
 
 def summary_view(uid):
     s = st.summary(uid)
-    r, rday = rate_usd()
     lines = ["📊 <b>Umumiy holat</b>"]
     if s["haq"]:
         lines.append(f"\n🟢 <b>Sizga qarzdorlar</b> — {s['nh']} kishi")
@@ -370,18 +454,16 @@ def summary_view(uid):
         lines += [f"     {fmt(s['qarz'][c], c)}" for c in CURS if s["qarz"].get(c)]
     if not s["haq"] and not s["qarz"]:
         lines.append("\nHech kim qarz emas, siz ham hech kimga qarz emassiz. 👌")
-        return "\n".join(lines), kb(app_row())
-    net = {c: s["haq"].get(c, 0) - s["qarz"].get(c, 0) for c in CURS}
-    used = [c for c in CURS if s["haq"].get(c) or s["qarz"].get(c)]
-    lines.append("━━━━━━━━━━")
-    if len(used) == 2 and r:
-        tot = net["UZS"] + round(net["USD"] / 100 * r)
-        lines.append(f"💰 Sof: <b>{fmt(tot, 'UZS', sign=True)}</b>\n     (1$ = {fmt(round(r), 'UZS')}, MB {dfmt(rday)})")
-    else:
-        lines += [f"💰 Sof: <b>{fmt(net[c], c, sign=True)}</b>" for c in used]
+    if s["cash"]:
+        lines.append("\n💵 <b>O'zingizda</b>")
+        lines += [f"     {fmt_cash(s['cash'][c], c)}" for c in CURS if c in s["cash"]]
+    ask = [("💵 Pulim", "cs") if s["cash"] else ("💵 O'zimdagi pulni kiritish", "ce:set")]
+    if not s["haq"] and not s["qarz"] and not s["cash"]:
+        return "\n".join(lines), kb(ask, app_row())
+    lines += ["━━━━━━━━━━"] + total_lines(s)
     if s["over"] or s["soon"]:
         lines.append(f"⏰ Muddati o'tgan: {s['over']} · 7 kun ichida: {s['soon']}")
-    return "\n".join(lines), kb([("📒 Odamlar", "pl:0:0"), ("⏰ Muddatlar", "dl")], app_row())
+    return "\n".join(lines), kb([("📒 Odamlar", "pl:0:0"), ("⏰ Muddatlar", "dl")], ask, app_row())
 
 
 def dues_view(uid):
@@ -502,15 +584,16 @@ def remain_step(d, tok, minor, cur, bal, name, head):
                 None)
     diff = want - bal
     note = "boshlang'ich qoldiq" if bal == 0 else f"tuzatish: qoldiq {fmt(minor, cur)} deb yozildi"
-    return save(d, "lend" if diff > 0 else "borrow", abs(diff), cur, bal, note)
+    return save(d, "lend" if diff > 0 else "borrow", abs(diff), cur, bal, note, nocash=1)     # bu pul harakati emas
 
 
-def save(d, kind, minor, cur, bal, note=None):
+def save(d, kind, minor, cur, bal, note=None, nocash=0):
     uid, fresh = d["uid"], 0
     if not d["pid"]:
         d["pid"], fresh = st.add_person(uid, d["new"]), 1
     note = note or (" ".join(d["tokens"][d["n"]:]) or None)
-    oid = st.add_op(uid, d["pid"], kind, minor, cur, d["day"], d["due"], note, d["photo"], d["src"], new_person=fresh)
+    oid = st.add_op(uid, d["pid"], kind, minor, cur, d["day"], d["due"], note, d["photo"], d["src"], new_person=fresh,
+                    nocash=nocash)
     ask = False
     if d.get("plan") and kind in ("lend", "borrow"):
         items = build_plan(minor, cur, d["plan"], d["day"] or today())
@@ -531,6 +614,10 @@ async def handle_text(m: Message, text: str, photo=None):
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if len(lines) > 1:
         return await start_batch(m, uid, text)
+    cash = None if photo else parse_cash(text)
+    if cash:
+        t, k = cash_apply(uid, cash)
+        return await m.answer(t, reply_markup=k)
     d, e, mt = new_draft(uid, text, photo)
     if e.amount is None:
         if mt["st"] == "one":
@@ -617,7 +704,7 @@ def batch_commit(uid, tok, fix):
             pid = it["who"][1] if it["who"][0] == "p" else made[it["who"][1].lower()]
             diff = it["want"] - it["have"]
             st.add_op(uid, pid, "lend" if diff > 0 else "borrow", abs(diff), it["cur"],
-                      note=f"tuzatish: qoldiq {fmt(abs(it['want']), it['cur'])} deb yozildi", src=it["line"], grp=tok)
+                      note=f"tuzatish: qoldiq {fmt(abs(it['want']), it['cur'])} deb yozildi", src=it["line"], grp=tok, nocash=1)
             n += 1
     lines = [f"📥 <b>{n} ta yozuv kiritildi</b>"]
     for pid in touched:
@@ -625,7 +712,14 @@ def batch_commit(uid, tok, fix):
         lines += ["", f"👤 <b>{E(p['name'])}</b>"] + bal_lines(E(p["name"]), st.bal(uid, pid))
         if p["due"]:
             lines.append(f"📅 Muddat: {dfmt(p['due'])} ({days_word(p['due'])})")
-    return "\n".join(lines), kb([("↩️ Hammasini bekor qilish", f"ug:{tok}")])
+    hit = grp_cash(uid, tok)
+    return "\n".join(lines + (["━━━━━━━━━━", cash_line(uid)] if hit else [])), kb([("↩️ Hammasini bekor qilish", f"ug:{tok}")], hit)
+
+
+def grp_cash(uid, grp):
+    """Guruhdagi yozuvlar o'zidagi pulni o'zgartirgan bo'lsa — «tegmasin» tugmasi qatori."""
+    ids = {r["id"] for r in st.q("SELECT id FROM ops WHERE user_id=? AND grp=? AND deleted IS NULL", uid, grp)}
+    return [("💵 Pulimga tegmasin", f"ng:{grp}")] if any(m[3] in ids for c in st.cash(uid).values() for m in c["moves"]) else None
 
 
 # ======================= begona foydalanuvchi
@@ -668,10 +762,13 @@ async def help_(m: Message):
 async def new_menu(handler, m: Message, data):
     """Menyu tugmalari yangilangan bo'lsa — odamning keyingi xabaridan so'ng bir marta yangisini beradi."""
     res = await handler(m, data)
-    if allowed(m.from_user) and st.meta(f"menu:{m.from_user.id}") != MENU_V:
+    old = st.meta(f"menu:{m.from_user.id}") if m.from_user else MENU_V
+    if allowed(m.from_user) and old != MENU_V:
         st.meta(f"menu:{m.from_user.id}", MENU_V)
-        await m.answer("🆕 Botda yangilik: qarzni oylarga <b>bo'lib to'lash</b>, <b>🗓 Hisobot</b> va <b>📄 Excel</b>.\n"
-                       "Masalan: <code>Ali 1000$ berdim 6 oyga bo'lib</code>. Batafsil: /yordam", reply_markup=MENU)
+        await m.answer(("" if old == "2" else "🆕 Qarzni oylarga bo'lish: <code>Ali 1000$ berdim 6 oyga bo'lib</code>. "
+                        "Yana 🗓 Hisobot va 📄 Excel qo'shildi.\n")
+                       + "🆕 <b>💵 Pulim</b>: o'zingizdagi pulni kiriting, masalan <code>naqd 500$</code> — "
+                         "asosiy qoldiq (haq − qarz + pulingiz) chiqadi. Batafsil: /yordam", reply_markup=MENU)
     return res
 
 
@@ -681,6 +778,15 @@ async def holat(m: Message):
     if not st.rate()[0] or st.rate()[1] != today().isoformat():
         await refresh_rate()
     t, k = summary_view(m.from_user.id)
+    await m.answer(t, reply_markup=k)
+
+
+@rt.message(Command("pulim"))
+@rt.message(F.text == "💵 Pulim")
+async def pulim(m: Message):
+    t, k = cash_view(m.from_user.id)
+    if not st.cash(m.from_user.id):
+        AWAIT[m.from_user.id] = ("cash", "set")
     await m.answer(t, reply_markup=k)
 
 
@@ -778,7 +884,7 @@ async def text_msg(m: Message):
                 return await m.answer(t, reply_markup=k)
             st.set_due(uid, val, d)
             return await m.answer(f"📅 <b>{E(st.person(uid, val)['name'])}</b>: muddat {dfmt(d)} ({days_word(d)})")
-        if kind in ("ipay", "imove", "plan"):
+        if kind in ("ipay", "imove", "plan", "cash"):
             done = await plan_input(m, uid, kind, val, text)
             if done:
                 return
@@ -813,9 +919,18 @@ async def text_msg(m: Message):
 async def plan_input(m: Message, uid, kind, val, text):
     """Jadval uchun yozilgan javob: to'lov summasi, yangi sana yoki bo'lish sharti. False — bu oddiy yozuv ekan."""
     e = parse(text, today())
-    if kind in ("ipay", "plan") and (e.action or st.match(uid, e.tokens)["st"] == "one"):
+    if kind in ("ipay", "plan", "cash") and (e.action or st.match(uid, e.tokens)["st"] == "one"):
         return False                                   # "Ali 500k berdim" — savolga javob emas
-    if kind == "imove":
+    if kind == "cash":
+        parsed = parse_cash(text, val)
+        if not parsed:
+            if not e.amount:                           # umuman boshqa gap — odatdagi yo'l bilan ko'rilsin
+                return False
+            AWAIT[uid] = (kind, val)
+            await m.answer("🤔 Tushunmadim. " + CASH_ASK[val])
+            return True
+        t, k = cash_apply(uid, parsed)
+    elif kind == "imove":
         d, it = parse_due_only(text, today()), st.item(uid, val)
         if not d or d < today():
             AWAIT[uid] = (kind, val)
@@ -918,6 +1033,40 @@ async def route(c: CallbackQuery, uid, cmd, a):
     if cmd in ("d", "dd", "dn", "dw") and st.next_pay(uid, int(a[1])):       # jadvalli qarzda bitta umumiy muddat yo'q
         t, k = plan_view(uid, int(a[1]))
         return await (c.message.answer(t, reply_markup=k) if cmd == "d" else edit(c, t, k))
+    if cmd == "cs":
+        t, k = cash_view(uid)
+        return await c.message.answer(t, reply_markup=k)
+    if cmd == "ce" and a[1] in CASH_ASK:
+        AWAIT[uid] = ("cash", a[1])
+        return await c.message.answer(CASH_ASK[a[1]])
+    if cmd == "cy":
+        pd = PEND.pop(a[1], None)
+        if not pd or pd["uid"] != uid:
+            return await edit(c, "⌛ Bu so'rov eskirgan — qaytadan yozing.")
+        act, amounts, note = pd["cash"]
+        fix = (lambda v: (v * 1000, "UZS", False)) if a[2] == "k" else (lambda v: (v, "USD", False))
+        t, k = cash_apply(uid, (act, [fix(x[0]) if x[2] else x for x in amounts], note))
+        return await edit(c, t, k)
+    if cmd == "cu":
+        done = [st.cash_undo(uid, int(i)) for i in a[1].split("-")]
+        t, k = cash_view(uid, "↩️ Bekor qilindi." if any(done) else "Bu yozuv allaqachon bekor qilingan.")
+        return await edit(c, t, k)
+    if cmd == "cz":
+        ids = [st.cash_add(uid, "off", cur, 0) for cur in st.cash(uid)]
+        return await edit(c, "🚫 O'zingizdagi pul endi hisoblanmaydi, holatda faqat qarzlar ko'rinadi.",
+                          kb([("↩️ Qaytarish", "cu:" + "-".join(map(str, ids)))]) if ids else None)
+    if cmd == "nc":
+        o = st.op(uid, int(a[1]))
+        if not o or o["deleted"]:
+            return await edit(c, "Bu yozuv bekor qilingan.")
+        st.set_nocash(uid, [o["id"]], not o["nocash"])
+        t, k = op_view(uid, o["id"])
+        return await edit(c, t, k)
+    if cmd == "ng":
+        ids = [r["id"] for r in st.q("SELECT id FROM ops WHERE user_id=? AND grp=?", uid, a[1])]
+        st.set_nocash(uid, ids)
+        return await edit(c, f"👌 {len(ids)} ta yozuv o'zingizdagi pulga ta'sir qilmaydi.\n{cash_line(uid) or ''}",
+                          kb([("↩️ Yozuvlarni bekor qilish", f"ug:{a[1]}")]))
     if cmd in ("v", "vb"):
         t, k = plan_view(uid, int(a[1]))
         return await (c.message.answer(t, reply_markup=k) if cmd == "v" else edit(c, t, k))
@@ -994,8 +1143,9 @@ async def route(c: CallbackQuery, uid, cmd, a):
         grp = "s" + secrets.token_hex(3)
         for cur, v in st.bal(uid, pid).items():
             st.add_op(uid, pid, "repaid" if v > 0 else "i_repaid", abs(v), cur, note="to'liq yopildi", grp=grp)
-        return await edit(c, f"🎉 <b>{E(st.person(uid, pid)['name'])}</b> bilan hisob yopildi.",
-                          kb([("↩️ Bekor qilish", f"ug:{grp}")]))
+        hit = grp_cash(uid, grp)
+        return await edit(c, f"🎉 <b>{E(st.person(uid, pid)['name'])}</b> bilan hisob yopildi." + (f"\n{cash_line(uid)}" if hit else ""),
+                          kb([("↩️ Bekor qilish", f"ug:{grp}")], hit))
     if cmd == "h":
         pid, page = int(a[1]), int(a[2])
         p = st.person(uid, pid)
@@ -1202,6 +1352,7 @@ async def main():
     session._connector_init["family"] = socket.AF_INET          # serverda IPv6 osilib qoladi
     bot = Bot(CFG["token"], session=session, default=DefaultBotProperties(parse_mode="HTML"))
     await bot.set_my_commands([BotCommand(command="holat", description="Umumiy holat"),
+                               BotCommand(command="pulim", description="O'zimdagi pul va asosiy qoldiq"),
                                BotCommand(command="odamlar", description="Odamlar ro'yxati"),
                                BotCommand(command="muddatlar", description="Muddatlar"),
                                BotCommand(command="hisobot", description="Oylik hisobot"),

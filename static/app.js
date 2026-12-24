@@ -167,13 +167,14 @@ function chartHtml() {
 
 function renderHome() {
   const s = H.sum, r = H.rate;
-  const used = CURS.filter(c => s.haq[c] || s.qarz[c]);
-  const net = {}; CURS.forEach(c => { net[c] = (s.haq[c] || 0) - (s.qarz[c] || 0); });
-  let big;
-  if (!used.length) big = '<div class="big">0 so\'m</div>';
-  else if (used.length === 2 && r) { const t = net.UZS + Math.round(net.USD / 100 * r); big = `<div class="big ${t >= 0 ? 'haq' : 'qarz'} num">${fmt(t, 'UZS', true)}</div>`; }
-  else big = used.map(c => `<div class="big ${net[c] >= 0 ? 'haq' : 'qarz'} num">${fmt(net[c], c, true)}</div>`).join('');
-  const sub = r ? `1$ = ${fmt(Math.round(r), 'UZS')} · Markaziy bank, ${dshort(H.rate_day)}` : '';
+  const has = Object.keys(s.cash).length > 0;                     // o'zidagi pul kiritilganmi
+  const used = CURS.filter(c => s.haq[c] || s.qarz[c] || s.cash[c]);
+  const inOne = d => used.length === 2 && r ? [[d.UZS + Math.round(d.USD / 100 * r), 'UZS']] : used.map(c => [d[c], c]);
+  const big = used.length ? inOne(s.total).map(([v, c]) => `<div class="big ${v >= 0 ? 'haq' : 'qarz'} num">${fmt(v, c, true)}</div>`).join('') : '<div class="big">0 so\'m</div>';
+  const sub = (has && used.length ? `Haq − qarz: <b class="num">${inOne(s.net).map(([v, c]) => fmt(v, c, true)).join(' · ')}</b><br>` : '')
+    + (r ? `1$ = ${fmt(Math.round(r), 'UZS')} · Markaziy bank, ${dshort(H.rate_day)}` : '');
+  const cashT = has ? `<button class="tile cash" id="ct"><span>O'zimdagi pul</span><b class="num">${CURS.filter(c => c in s.cash).map(c => (s.cash[c] < 0 ? '−' : '') + fmt(s.cash[c], c)).join('<br>')}</b><em>Yangilash</em></button>`
+    : '<button class="tile cash none" id="ct"><b>＋ O\'zimdagi pulni kiritish</b><small>Asosiy qoldiq chiqadi: haqlarim − qarzim + o\'zimdagi pul</small></button>';
   const tile = (k, title, obj, n) => `<button class="tile ${k} ${ui.filter === k ? 'on' : ''}" data-f="${k}"><span>${title}</span>
      <b class="num">${CURS.filter(c => obj[c]).map(c => fmt(obj[c], c)).join('<br>') || '—'}</b><small>${n} kishi</small></button>`;
   const open = H.people.filter(p => Object.keys(p.bal).length);
@@ -185,8 +186,8 @@ function renderHome() {
   const segs = [['open', 'Ochiq'], ['haq', 'Haqlarim'], ['qarz', 'Qarzlarim'], ['closed', 'Yopilgan']];
   const emptyAll = !H.people.length;
   app.innerHTML = `
-    <section class="hero"><div class="lbl">Sof holat</div>${big}<div class="sub">${sub}</div>
-      <div class="tiles">${tile('haq', 'Menga qarzdorlar', s.haq, s.nh)}${tile('qarz', 'Mening qarzim', s.qarz, s.nq)}</div></section>
+    <section class="hero"><div class="lbl">${has ? 'Asosiy qoldiq' : 'Sof holat'}</div>${big}<div class="sub">${sub}</div>
+      <div class="tiles">${tile('haq', 'Menga qarzdorlar', s.haq, s.nh)}${tile('qarz', 'Mening qarzim', s.qarz, s.nq)}${cashT}</div></section>
     ${s.over ? `<div class="alert">⚠️ ${s.over} ta qarzning muddati o'tgan</div>` : ''}
     ${emptyAll ? `<div class="card"><div class="empty"><b>Daftar hali bo'sh</b>Pastdagi «Yangi yozuv» tugmasini bosing yoki chatga yozing: <code>Ali 500k berdim</code></div></div>` : `
     <div class="tools"><input class="search" id="q" type="search" placeholder="Ism bo'yicha qidirish" value="${esc(ui.q)}" autocomplete="off"></div>
@@ -195,6 +196,7 @@ function renderHome() {
     ${chartHtml()}
     <div class="card"><button class="xl" id="xl"><b>📄</b><span>Excel fayl<small>butun daftar bot chatiga yuboriladi</small></span></button></div>`}`;
   if ($('#xl')) $('#xl').onclick = () => sendExcel();
+  $('#ct').onclick = () => cashSheet().catch(e => toast(e.message));
   $$('[data-f]').forEach(b => { b.onclick = () => { ui.filter = (ui.filter === b.dataset.f && b.classList.contains('tile')) ? 'open' : b.dataset.f; renderHome(); }; });
   $$('.row').forEach(b => { b.onclick = () => { location.hash = '#/p/' + b.dataset.id; }; });
   $$('[data-cur]').forEach(b => { b.onclick = () => { ui.cur = b.dataset.cur; renderHome(); }; });
@@ -204,6 +206,47 @@ function renderHome() {
 
 async function sendExcel(pid) {
   try { await api('/api/excel', pid ? {pid} : {}); hap('success'); toast('Excel bot chatiga yuborildi ✓'); } catch (e) { toast(e.message); }
+}
+
+// ---------- o'zimdagi pul
+async function cashSheet() {
+  const {cash} = await api('/api/cash'), curs = Object.keys(cash);
+  const st = {act: 'set', cur: (curs.length ? curs : CURS.filter(c => H.sum.haq[c] || H.sum.qarz[c]))[0] || 'UZS'};
+  const moves = curs.flatMap(c => cash[c].moves.map(m => ({...m, cur: c}))).sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 6);
+  const hint = {set: 'Hozir yoningizda, kartangizda jami qancha bor', in: 'Oylik, savdo va boshqa kirim (qarz emas)', out: 'Xarajat (qarz emas)'};
+  sheet(`<h3>💵 O'zimdagi pul</h3>
+    <div class="seg" id="sa"><button data-a="set">Hozir bor</button><button data-a="in">＋ Kirim</button><button data-a="out">− Chiqim</button></div>
+    <p class="ph" id="sh"></p>
+    <div class="amtrow"><input class="in num" id="sv" inputmode="decimal" placeholder="0" autocomplete="off"><div class="cur" id="sc"><button data-c="UZS">so'm</button><button data-c="USD">$</button></div></div>
+    <input class="in" id="sn" placeholder="Izoh: oylik, bozor…" autocomplete="off" maxlength="100">
+    <div class="preview" id="sp"></div>
+    ${moves.length ? `<div class="mhead">Oxirgi harakatlar</div>${moves.map(m => `<div class="mv"><span>${dshort(m.ts)} ${esc(m.name)}</span><b class="num ${m.amount > 0 ? 'haq-t' : 'qarz-t'}">${fmt(m.amount, m.cur, true)}</b></div>`).join('')}<p class="ph" style="margin-top:8px">Qarz berilsa yoki pul qaytsa, bu summa o'zi o'zgaradi.</p>` : ''}
+    <div class="row2"><button class="alt" id="sx">Yopish</button><button id="ss">Saqlash</button></div>
+    ${curs.length ? '<button class="danger" id="so">Pulimni yuritmaslik</button>' : ''}`, el => {
+    const sv = $('#sv', el);
+    const draw = () => {
+      $$('#sa button', el).forEach(b => b.classList.toggle('on', b.dataset.a === st.act));
+      $$('#sc button', el).forEach(b => b.classList.toggle('on', b.dataset.c === st.cur));
+      $('#sh', el).textContent = hint[st.act]; $('#sn', el).hidden = st.act === 'set';
+      const now = cash[st.cur] ? cash[st.cur].amount : 0, v = toMinor(sv.value, st.cur);
+      const next = st.act === 'set' ? (sv.value.trim() ? v : now) : now + (st.act === 'in' ? v : -v);
+      $('#sp', el).innerHTML = `${now < 0 ? '−' : ''}${fmt(now, st.cur)}<span class="arrow">→</span><b>${next < 0 ? '−' : ''}${fmt(next, st.cur)}</b>`;
+    };
+    $$('#sa button', el).forEach(b => { b.onclick = () => { st.act = b.dataset.a; draw(); }; });
+    $$('#sc button', el).forEach(b => { b.onclick = () => { st.cur = b.dataset.c; draw(); }; });
+    sv.oninput = () => { const pos = sv.value.length - sv.selectionStart; sv.value = fmtInput(sv.value); const p = Math.max(0, sv.value.length - pos); sv.setSelectionRange(p, p); draw(); };
+    draw();
+    const undo = ids => async () => { await api('/api/cash', {act: 'undo', ids}); route(); };
+    $('#sx', el).onclick = closeSheet;
+    $('#ss', el).onclick = async () => {
+      if (!sv.value.trim() || (st.act !== 'set' && !toMinor(sv.value, st.cur))) { toast('Summani yozing'); return; }
+      try {
+        const r = await api('/api/cash', {act: st.act, cur: st.cur, amount: major(toMinor(sv.value, st.cur), st.cur), note: $('#sn', el).value});
+        hap('success'); closeSheet(); await route(); toast('Saqlandi ✓', 'Bekor qilish', undo(r.ids));
+      } catch (e) { toast(e.message); }
+    };
+    if ($('#so', el)) $('#so', el).onclick = async () => { const r = await api('/api/cash', {act: 'off'}); closeSheet(); await route(); toast('Endi faqat qarzlar hisoblanadi', 'Qaytarish', undo(r.ids)); };
+  });
 }
 
 // ---------- bo'lib to'lash
@@ -424,6 +467,7 @@ async function viewForm({pid, oid}) {
       <div class="chips" id="dc">${person && person.due ? '<button data-du="keep" class="on">O\'zgarmasin</button>' : ''}${dueOpts.map(([l, d]) => `<button data-du="${d}">${l}${d ? ' · ' + dshort(d) : ''}</button>`).join('')}<button data-du="plan">📆 Bo'lib to'lash</button></div>
       <input type="date" class="in" id="fdu" min="${t}"><div id="pp" class="pp" hidden></div></div>`}
     <label class="fl">Izoh</label><input class="in" id="fno" placeholder="masalan: telefon uchun" value="${esc(f.note)}" autocomplete="off">
+    <label class="chk" id="cw" hidden><input type="checkbox" id="cc" ${op && op.nocash ? '' : 'checked'}> <span>O'zimdagi puldan hisoblansin<small id="ct2"></small></span></label>
     <div class="preview" id="pv"></div>
     ${op && op.photo ? '<button class="danger" style="color:var(--link)" id="ph">📎 Chekni ko\'rish</button>' : ''}
     ${op ? '<button class="danger" id="del">🗑 Yozuvni o\'chirish</button>' : ''}
@@ -454,8 +498,17 @@ async function viewForm({pid, oid}) {
     $$('#sg [data-p]').forEach(b => { b.onclick = () => { const p = H.people.find(x => x.id === +b.dataset.p); fn.value = p.name; f.pid = p.id; f.name = p.name; if (!f.amount && p.main) f.cur = p.main; sugg(); sync(); }; });
     preview();
   }
+  /* o'zidagi pul shu valyutada kiritilgan va yozuv undan keyingi bo'lsa — hisoblash belgisi */
+  const cashOn = () => f.cur in H.sum.cash && $('#fd').value >= H.cash_from[f.cur] && (!op || op.cash_ok || op.cur !== f.cur);
   function preview() {
     const minor = toMinor(fa.value, f.cur);
+    $('#cw').hidden = !cashOn();
+    if (cashOn()) {
+      const cnt = v => $('#cc').checked && f.kind ? -SIGN[f.kind] * v : 0;
+      const old = op && op.cash_ok && op.cur === f.cur && !op.nocash && op.day >= H.cash_from[f.cur] ? -SIGN[op.kind] * op.amount : 0;
+      const now = H.sum.cash[f.cur], v = now - old + cnt(minor), m = x => (x < 0 ? '−' : '') + fmt(x, f.cur);
+      $('#ct2').textContent = v === now ? `O'zingizda: ${m(now)}` : `O'zingizda: ${m(now)} → ${m(v)}`;
+    }
     const pp = f.pid && H.people.find(p => p.id === f.pid);
     const name = pp ? pp.name : (f.name || 'Yangi odam');
     let b = pp ? (pp.bal[f.cur] || 0) : 0;
@@ -469,7 +522,8 @@ async function viewForm({pid, oid}) {
   $$('#fc button').forEach(b => { b.onclick = () => { f.cur = b.dataset.c; sync(); }; });
   fa.oninput = () => { const pos = fa.value.length - fa.selectionStart; fa.value = fmtInput(fa.value); const p = Math.max(0, fa.value.length - pos); fa.setSelectionRange(p, p); f.amount = fa.value; preview(); if (picker) picker.load(); };
   if (fn) { fn.oninput = () => sugg(); sugg(); }
-  $('#fd').onchange = e => { f.day = e.target.value; if (picker) { f.plan.first = null; picker.load(); } };
+  $('#fd').onchange = e => { f.day = e.target.value; preview(); if (picker) { f.plan.first = null; picker.load(); } };
+  $('#cc').onchange = () => preview();
   $('#fno').oninput = e => { f.note = e.target.value; };
   if (!op) {
     const fdu = $('#fdu');
@@ -539,10 +593,10 @@ async function viewForm({pid, oid}) {
     try {
       const amount = String(minor / (f.cur === 'USD' ? 100 : 1));
       if (op) {
-        await api('/api/op/' + op.id, {kind: f.kind, amount, cur: f.cur, day: $('#fd').value, note: $('#fno').value});
+        await api('/api/op/' + op.id, {kind: f.kind, amount, cur: f.cur, day: $('#fd').value, note: $('#fno').value, ...(cashOn() ? {nocash: !$('#cc').checked} : {})});
         hap('success'); location.replace('#/p/' + pid); toast('Saqlandi ✓');
       } else {
-        const body = {kind: f.kind, amount, cur: f.cur, day: $('#fd').value || today(), note: $('#fno').value};
+        const body = {kind: f.kind, amount, cur: f.cur, day: $('#fd').value || today(), note: $('#fno').value, nocash: cashOn() && !$('#cc').checked};
         if (f.pid) body.pid = f.pid; else body.name = fn.value.trim();
         if (f.plan && !isBack()) body.plan = {n: f.plan.n, first: f.plan.first, per: f.plan.per};
         else if (f.dueSet && f.due && !(isBack() && hasPlan())) body.due = f.due;

@@ -356,6 +356,49 @@ def parse_due_only(text: str, today: date):
     return due or opdate
 
 
+# ---------- o'zimdagi pul: "naqd 500$", "menda 500$ va 2 mln bor", "kirim 200$ oylik", "naqd -50k bozor"
+R_CASH = re.compile(W + r"(?:naq[dt](?:im|da|imda)?|pulim|menda|o'?zimda|cho'?nta(?:k|g)[a-z']*|hamyon[a-z']*|"
+                    r"qo'?limda|yonimda|kassa(?:m|da|mda)?|karta(?:m|da|mda)?)" + E)
+R_INOUT = re.compile(r"^(?:(kirim|tushum)|(chiqim|xarajat|rasxod))" + E)
+CASH_FILL = {"hozir", "bor", "qoldi", "qolgan", "turibdi", "pul", "pulim", "jami", "va", "hammasi", "da", "mening", "esa",
+             "ham", "naqd", "dollar", "so'm", "som", "sum"}
+
+
+def parse_cash(text: str, force=None):
+    """O'zidagi pul haqidagi yozuv: (amal, [(summa, valyuta|None, noaniq)], izoh) yoki None.
+    amal: set (hozir shuncha bor) / in (kirim) / out (chiqim). force — tugmadan keyin faqat summa yozilganda."""
+    raw = norm(text).strip()
+    s = _NUMRUN.sub(_numrun, raw.lower())
+    act, io = force or "set", R_INOUT.search(s)
+    if io:
+        act, s = "in" if io.group(1) else "out", s[io.end():]
+    elif not force and not R_CASH.search(s):
+        return None
+    starts = bool(io or force or R_CASH.match(s))
+    s = R_CASH.sub(" ", s).strip()
+    if act == "set" or force:
+        m = re.match(r"([+-])\s*(?=[\d$])", s)
+        if m:
+            act, s = ("in" if m.group(1) == "+" else "out"), s[m.end():]
+    amounts, spans = [], []
+    for m in R_AMT.finditer(s):
+        try:
+            val, cur, unit = _amt_val(m)
+        except InvalidOperation:
+            continue
+        amounts.append((val, cur, not unit and cur is None and 0 < val < 1000))
+        spans.append(m.span())
+        if act != "set":
+            break                                        # kirim/chiqimda bitta summa, qolgani izoh
+    for a, b in reversed(spans):
+        s = s[:a] + " " + s[b:]
+    orig = {w.lower().strip(".,;:!?"): w.strip(".,;:!?") for w in raw.split()}
+    words = [w for w in (w.strip(".,;:!?+-=") for w in s.split()) if w and w not in CASH_FILL]
+    if not amounts or (act == "set" and words) or (act != "set" and not starts) or (act != "set" and not amounts[0][0]):
+        return None                                      # "menda Alining 500$ bor" — bu qarz yozuvi, naqd emas
+    return act, amounts, " ".join(orig.get(w, w) for w in words)[:100] or None
+
+
 def parse_plan_only(text: str, today: date):
     """Faqat bo'lish sharti yozilganda: "6", "6 oy", "10 oyga har oy 5 da", "oyiga 200$ dan"."""
     s = _NUMRUN.sub(_numrun, norm(text).strip().lower()).strip()

@@ -41,6 +41,7 @@ Hamma o'zgarishlar: [commitlar ro'yxati](https://github.com/burhoniddinoff/qarzb
 | Buyruq | Nima chiqadi |
 |---|---|
 | `/holat` | jami: kim sizga, siz kimga |
+| `/pulim` | o'zingizdagi pul va asosiy qoldiq |
 | `/odamlar` | odamlar ro'yxati |
 | `/muddatlar` | yaqin muddatlar va 30 kun ichida kutilayotgan pul |
 | `/hisobot` | oylik hisobot (har oyning 1-kuni o'zi ham keladi) |
@@ -58,6 +59,12 @@ Hamma o'zgarishlar: [commitlar ro'yxati](https://github.com/burhoniddinoff/qarzb
 Qarz oylarga (yoki haftalarga) teng bo'linadi, farqi oxirgi to'lovga qo'shiladi. Har to'lovdan 3 kun oldin, kuni va ertasiga
 eslatma keladi, unda «To'ladi» tugmasi bor. Qaytgan pul eng yaqin sanadagi to'lovdan boshlab yopib boradi. Kam yoki ko'p
 to'lansa ham jadval o'zi to'g'rilanadi. Sanani surish, qoldiqni qayta bo'lish va jadvalni olib tashlash mumkin.
+
+## O'zimdagi pul
+
+`naqd 500$` deb yozilsa, bot asosiy qoldiqni ham ko'rsatadi: sizga qarzlar − sizning qarzingiz + o'zingizdagi pul.
+Masalan haq $300, qarz $500, cho'ntakda $500 bo'lsa, asosiy qoldiq $300. Keyin qarz berilsa yoki pul qaytsa, bu summa
+o'zi o'zgaradi. Qarz bo'lmagan harakatlar: `kirim 200$ oylik`, `chiqim 50k bozor`.
 
 ## Daftar (Mini App)
 

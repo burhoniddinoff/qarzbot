@@ -87,11 +87,12 @@ async def home(request):
     r, rday = st.rate("USD")
     s = st.summary(uid)
     return web.json_response({"me": {"id": uid, "name": st.user(uid)["name"]}, "rate": r, "rate_day": rday,
-                              "sum": s, "people": ppl, "months": st.months(uid), "today": today().isoformat()})
+                              "sum": s, "cash_from": {c: v["day"] for c, v in st.cash(uid).items()}, "people": ppl, "months": st.months(uid), "today": today().isoformat()})
 
 
-def op_json(o):
-    return {"id": o["id"], "kind": o["kind"], "amount": o["amount"], "cur": o["cur"], "day": o["day"],
+def op_json(o, cash=None):
+    c = (cash or {}).get(o["cur"])
+    return {"nocash": bool(o["nocash"]), "cash_ok": bool(c and o["id"] > c["after"]), "id": o["id"], "kind": o["kind"], "amount": o["amount"], "cur": o["cur"], "day": o["day"],
             "note": o["note"], "photo": bool(o["photo"]), "created": o["created"]}
 
 
@@ -101,10 +102,10 @@ async def person(request):
     p = st.person(uid, pid)
     if not p or p["deleted"]:
         return jerr("Topilmadi", 404)
-    ops = st.ops_of(uid, pid, 1000)
+    ops, cash = st.ops_of(uid, pid, 1000), st.cash(uid)
     sched = [{k: i[k] for k in ("id", "day", "amount", "paid", "rest", "cur", "dir")} | {"days": days_left(i["day"])}
              for i in st.schedule(uid, pid)]
-    return web.json_response({"p": person_json(st, uid, p), "ops": [op_json(o) for o in ops],
+    return web.json_response({"p": person_json(st, uid, p), "ops": [op_json(o, cash) for o in ops],
                               "sched": sched if any(i["rest"] for i in sched) else []})
 
 
@@ -182,6 +183,32 @@ async def move_item(request):
         return jerr("Sana noto'g'ri")
     st.move_item(uid, iid, d, following=bool(j.get("all")))
     return web.json_response({"ok": True})
+
+
+async def cash_get(request):
+    c = request.app["st"].cash(request["uid"])
+    return web.json_response({"cash": {k: {"amount": v["amount"], "day": v["day"], "moves": [
+        {"ts": m[0], "amount": m[1], "name": m[2]} for m in v["moves"][-8:]][::-1]} for k, v in c.items()}})
+
+
+async def cash_post(request):
+    """O'zidagi pul: {act: set|in|out, cur, amount, note} · {act: off} · {act: undo, ids}."""
+    st: Store = request.app["st"]
+    uid, j = request["uid"], await request.json()
+    act, cur = j.get("act"), j.get("cur")
+    if act == "undo":
+        for i in (j.get("ids") or [])[:4]:
+            st.cash_undo(uid, int(i))
+        return web.json_response({"ok": True})
+    if act == "off":
+        return web.json_response({"ok": True, "ids": [st.cash_add(uid, "off", c, 0) for c in st.cash(uid)]})
+    if act not in ("set", "in", "out") or cur not in CURS:
+        return jerr("Noto'g'ri so'rov")
+    zero = act == "set" and str(j.get("amount", "")).strip() in ("0", "0.00")
+    minor = 0 if zero else _amount(j.get("amount"), cur)
+    if minor is None:
+        return jerr("Summani yozing")
+    return web.json_response({"ok": True, "ids": [st.cash_add(uid, act, cur, minor, (j.get("note") or "").strip()[:100] or None)]})
 
 
 async def excel(request):
@@ -262,7 +289,8 @@ async def add_op(request):
         same = [p for p in st.people(uid) if p["name"].lower() == name.lower()]
         pid, fresh = (same[0]["id"], 0) if same else (st.add_person(uid, name), 1)
     note = (j.get("note") or "").strip()[:200] or None
-    oid = st.add_op(uid, pid, kind, minor, cur, day, due or None, note, src="miniapp", new_person=fresh)
+    oid = st.add_op(uid, pid, kind, minor, cur, day, due or None, note, src="miniapp", new_person=fresh,
+                    nocash=bool(j.get("nocash")))
     if plan:
         st.add_plan(uid, pid, cur, SIGN[kind], plan, op_id=oid, per=per_minor(spec, cur))
     return web.json_response({"ok": True, "pid": pid, "oid": oid})
@@ -297,6 +325,8 @@ async def edit_op(request):
         f["day"] = d.isoformat()
     if "note" in j:
         f["note"] = (j["note"] or "").strip()[:200] or None
+    if "nocash" in j:
+        f["nocash"] = int(bool(j["nocash"]))
     if f:
         st.edit_op(uid, oid, **f)
     return web.json_response({"ok": True, "pid": o["person_id"]})
@@ -399,6 +429,8 @@ def make_app(st: Store, token: str, bot=None, cache_dir=None):
     app.router.add_post("/api/person/{pid:\\d+}/plan", person_plan)
     app.router.add_post("/api/item/{iid:\\d+}", move_item)
     app.router.add_post("/api/excel", excel)
+    app.router.add_get("/api/cash", cash_get)
+    app.router.add_post("/api/cash", cash_post)
     app.router.add_post("/api/op", add_op)
     app.router.add_post("/api/op/{oid:\\d+}", edit_op)
     app.router.add_post("/api/op/{oid:\\d+}/{act:del|restore}", del_op)
