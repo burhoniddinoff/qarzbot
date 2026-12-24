@@ -13,6 +13,16 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 
 *Rasmlardagi ismlar va summalar namunaviy. Suhbat rasmlari bot kodining haqiqiy javoblaridan chizilgan.*
 
+## Yangilanishlar
+
+| Sana | Nima o'zgardi |
+|---|---|
+| 24.12.2026 | [Bo'lib to'lash](#bolib-tolash): qarz oylarga bo'linadi, jadval va eslatmalar o'zi tuziladi |
+| 24.12.2026 | Oylik hisobot (`/hisobot`) va butun daftar Excel faylda (`/excel`) |
+| 12.12.2026 | Bot va Mini App kodi GitHub'ga qo'yildi |
+
+Hamma o'zgarishlar: [commitlar ro'yxati](https://github.com/burhoniddinoff/qarzbot/commits/main).
+
 ## Botga yozish
 
 <p>
@@ -38,6 +48,12 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 | `/yordam` | qanday yoziladi |
 
 ## Bo'lib to'lash
+
+<p>
+  <img align="top" src="docs/rasm/bolib.png" width="300" alt="Suhbat: 1000 dollar 6 oyga bo'lib yoziladi, bot to'lovlar jadvalini chiqaradi, qaytgan pul jadvaldan yopiladi">
+  &nbsp;&nbsp;
+  <img align="top" src="docs/rasm/mini_jadval.png" width="300" alt="Mini App'da bo'lib to'lash jadvali: 6 to'lovdan 2 tasi yopilgan, keyingisi bugun, «To'ladi» tugmasi">
+</p>
 
 Qarz oylarga (yoki haftalarga) teng bo'linadi, farqi oxirgi to'lovga qo'shiladi. Har to'lovdan 3 kun oldin, kuni va ertasiga
 eslatma keladi, unda «To'ladi» tugmasi bor. Qaytgan pul eng yaqin sanadagi to'lovdan boshlab yopib boradi. Kam yoki ko'p
