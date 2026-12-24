@@ -239,6 +239,9 @@ class Store:
             self.x("ALTER TABLE people ADD COLUMN plan_due INTEGER DEFAULT 0")   # 1 = muddatni jadval qo'ygan
         if "nocash" not in [r["name"] for r in self.q("PRAGMA table_info(ops)")]:
             self.x("ALTER TABLE ops ADD COLUMN nocash INTEGER DEFAULT 0")        # 1 = o'zidagi pulga ta'sir qilmaydi
+        if "rate" not in [r["name"] for r in self.q("PRAGMA table_info(users)")]:
+            self.x("ALTER TABLE users ADD COLUMN rate REAL")                         # o'z kursi, bo'sh = Markaziy bank
+            self.x("ALTER TABLE users ADD COLUMN main_cur TEXT")                     # qoldiq qaysi valyutada ko'rsatiladi
 
     def q(self, sql, *a):
         return self.db.execute(sql, a).fetchall()
@@ -618,14 +621,45 @@ class Store:
             self.x("UPDATE ops SET nocash=? WHERE id=? AND user_id=?", int(flag), oid, uid)
         self.log(uid, "nocash", None, [list(oids), int(flag)])
 
-    def in_total(self, d, sign=True):
-        """{valyuta: summa} -> bitta matn: ikki valyuta bo'lsa MB kursida so'mga keltiriladi."""
-        used, r = [c for c in CURS if d.get(c)], self.rate("USD")[0]
-        if len(used) == 2 and r:
-            return fmt(d["UZS"] + round(d["USD"] / 100 * r), "UZS", sign=sign)
+    def main_cur(self, uid):
+        return (self.user(uid) or {"main_cur": None})["main_cur"] or "UZS"
+
+    def conv(self, uid, d, cur):
+        """{valyuta: summa} -> hammasi bitta valyutada, foydalanuvchi kursida (kurs bo'lmasa None)."""
+        r = self.rate_of(uid)[0]
+        if not r:
+            return None
+        if cur == "UZS":
+            return d.get("UZS", 0) + round(d.get("USD", 0) / 100 * r)
+        v = d.get("USD", 0) + d.get("UZS", 0) / r * 100
+        return round(v / 100) * 100 if d.get("UZS") and abs(v) >= 1000 else round(v)      # o'girilgan summada sent ortiqcha
+
+    def in_total(self, uid, d, sign=True, eq=False):
+        """{valyuta: summa} -> bitta matn. Bitta valyuta bo'lsa o'zi, ikkita bo'lsa asosiy valyutada. eq — yonida ikkinchisi ham."""
+        used, m = [c for c in CURS if d.get(c)], self.main_cur(uid)
+        if (len(used) == 2 or (eq and used)) and self.rate_of(uid)[0]:
+            o = "USD" if m == "UZS" else "UZS"
+            return fmt(self.conv(uid, d, m), m, sign=sign) + (f" (≈ {fmt(self.conv(uid, d, o), o, sign=sign)})" if eq else "")
         return " ".join(fmt(d[c], c, sign=sign) for c in used) or "0"
 
     # ---------- kurs
+    def rate_of(self, uid):
+        """Shu odam uchun 1$ necha so'm: (kurs, MB sanasi, o'zi kiritganmi)."""
+        u = self.user(uid)
+        return (u["rate"], None, True) if u and u["rate"] else (*self.rate("USD"), False)
+
+    def set_own_rate(self, uid, v):
+        """v=None — Markaziy bank kursiga qaytish. False — bunday kurs bo'lmaydi (adashib yozilgan)."""
+        mb = self.rate("USD")[0]
+        if v is not None and not (mb / 2 <= v <= mb * 2 if mb else 1000 <= v <= 100000):
+            return False
+        self.x("UPDATE users SET rate=? WHERE id=?", v, uid)
+        self.log(uid, "rate", None, [v])
+        return True
+
+    def set_main_cur(self, uid, cur):
+        self.x("UPDATE users SET main_cur=? WHERE id=?", cur, uid)
+
     def rate(self, cur="USD"):
         r = self.one("SELECT day, rate FROM rates WHERE cur=? ORDER BY day DESC LIMIT 1", cur)
         return (r["rate"], r["day"]) if r else (None, None)
@@ -690,6 +724,7 @@ class Store:
         cash = {c: v["amount"] for c, v in self.cash(uid).items()}
         net = {c: haq.get(c, 0) - qarz.get(c, 0) for c in CURS}
         return {"haq": haq, "qarz": qarz, "nh": nh, "nq": nq, "over": over, "soon": soon, "cash": cash, "net": net,
+                "both": all(haq.get(c) or qarz.get(c) or cash.get(c) for c in CURS),       # ikki valyuta aralash — kurs kerak
                 "total": {c: net[c] + cash.get(c, 0) for c in CURS}}
 
     def backup(self, path):

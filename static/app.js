@@ -165,15 +165,31 @@ function chartHtml() {
     <div class="legend"><span>Bergan pulim: <b class="num">${fmt(g, c)}</b></span><span class="rx">Olgan pulim: <b class="num">${fmt(t, c)}</b></span></div></div>`;
 }
 
+/* {UZS, USD} -> bitta valyutada, r kursida; o'girilgan dollarda sent ko'rsatilmaydi (core.conv bilan bir xil) */
+function conv(d, cur, r = H.rate) {
+  if (cur === 'UZS') return (d.UZS || 0) + Math.round((d.USD || 0) / 100 * r);
+  const v = (d.USD || 0) + (d.UZS || 0) / r * 100;
+  return d.UZS && Math.abs(v) >= 1000 ? Math.round(v / 100) * 100 : Math.round(v);
+}
+const otherCur = c => c === 'UZS' ? 'USD' : 'UZS';
+
 function renderHome() {
-  const s = H.sum, r = H.rate;
+  const s = H.sum, r = H.rate, m = H.main;
   const has = Object.keys(s.cash).length > 0;                     // o'zidagi pul kiritilganmi
   const used = CURS.filter(c => s.haq[c] || s.qarz[c] || s.cash[c]);
-  const inOne = d => used.length === 2 && r ? [[d.UZS + Math.round(d.USD / 100 * r), 'UZS']] : used.map(c => [d[c], c]);
-  const big = used.length ? inOne(s.total).map(([v, c]) => `<div class="big ${v >= 0 ? 'haq' : 'qarz'} num">${fmt(v, c, true)}</div>`).join('') : '<div class="big">0 so\'m</div>';
-  const sub = (has && used.length ? `Haq − qarz: <b class="num">${inOne(s.net).map(([v, c]) => fmt(v, c, true)).join(' · ')}</b><br>` : '')
-    + (r ? `1$ = ${fmt(Math.round(r), 'UZS')} · Markaziy bank, ${dshort(H.rate_day)}` : '');
-  const cashT = has ? `<button class="tile cash" id="ct"><span>O'zimdagi pul</span><b class="num">${CURS.filter(c => c in s.cash).map(c => (s.cash[c] < 0 ? '−' : '') + fmt(s.cash[c], c)).join('<br>')}</b><em>Yangilash</em></button>`
+  const both = used.length === 2 && r;                           // so'm va dollar aralash — kurs kerak
+  const totals = both ? [[conv(s.total, m), m]] : used.map(c => [s.total[c], c]);
+  const big = used.length ? totals.map(([v, c]) => `<div class="big ${v >= 0 ? 'haq' : 'qarz'} num">${fmt(v, c, true)}</div>`).join('') : '<div class="big">0 so\'m</div>';
+  const netC = CURS.filter(c => s.net[c]);                       // qarzlar bitta valyutada bo'lsa o'girilmaydi
+  const net = netC.length === 2 && r ? fmt(conv(s.net, m), m, true) : netC.map(c => fmt(s.net[c], c, true)).join(' · ') || '0';
+  const sub = (both ? `<div class="eq num">≈ ${fmt(conv(s.total, otherCur(m)), otherCur(m), true)}</div>` : '')
+    + (has && used.length ? `<div>Haq − qarz: <b class="num">${net}</b></div>` : '')
+    + (both ? `<button class="kurs" id="kb">1$ = ${fmt(Math.round(r), 'UZS')} · ${H.rate_own ? 'mening kursim' : 'Markaziy bank'} <i>o'zgartirish</i></button>`
+      : r ? `<div>1$ = ${fmt(Math.round(r), 'UZS')} · ${H.rate_own ? 'mening kursim' : 'Markaziy bank, ' + dshort(H.rate_day)}</div>` : '');
+  const curT = both ? `<span class="mini-seg">${CURS.map(c => `<button data-main="${c}" class="${c === m ? 'on' : ''}">${c === 'USD' ? '$' : 'so\'m'}</button>`).join('')}</span>` : '';
+  const cc = CURS.filter(c => s.cash[c]);
+  const cashE = both && cc.length === 1 ? `<small class="num">≈ ${conv(s.cash, otherCur(cc[0])) < 0 ? '−' : ''}${fmt(conv(s.cash, otherCur(cc[0])), otherCur(cc[0]))}</small>` : '';
+  const cashT = has ? `<button class="tile cash" id="ct"><span>O'zimdagi pul</span><b class="num">${CURS.filter(c => c in s.cash).map(c => (s.cash[c] < 0 ? '−' : '') + fmt(s.cash[c], c)).join('<br>')}</b>${cashE}<em>Yangilash</em></button>`
     : '<button class="tile cash none" id="ct"><b>＋ O\'zimdagi pulni kiritish</b><small>Asosiy qoldiq chiqadi: haqlarim − qarzim + o\'zimdagi pul</small></button>';
   const tile = (k, title, obj, n) => `<button class="tile ${k} ${ui.filter === k ? 'on' : ''}" data-f="${k}"><span>${title}</span>
      <b class="num">${CURS.filter(c => obj[c]).map(c => fmt(obj[c], c)).join('<br>') || '—'}</b><small>${n} kishi</small></button>`;
@@ -186,7 +202,7 @@ function renderHome() {
   const segs = [['open', 'Ochiq'], ['haq', 'Haqlarim'], ['qarz', 'Qarzlarim'], ['closed', 'Yopilgan']];
   const emptyAll = !H.people.length;
   app.innerHTML = `
-    <section class="hero"><div class="lbl">${has ? 'Asosiy qoldiq' : 'Sof holat'}</div>${big}<div class="sub">${sub}</div>
+    <section class="hero"><div class="lbl"><span>${has ? 'Asosiy qoldiq' : 'Sof holat'}</span>${curT}</div>${big}<div class="sub">${sub}</div>
       <div class="tiles">${tile('haq', 'Menga qarzdorlar', s.haq, s.nh)}${tile('qarz', 'Mening qarzim', s.qarz, s.nq)}${cashT}</div></section>
     ${s.over ? `<div class="alert">⚠️ ${s.over} ta qarzning muddati o'tgan</div>` : ''}
     ${emptyAll ? `<div class="card"><div class="empty"><b>Daftar hali bo'sh</b>Pastdagi «Yangi yozuv» tugmasini bosing yoki chatga yozing: <code>Ali 500k berdim</code></div></div>` : `
@@ -197,6 +213,8 @@ function renderHome() {
     <div class="card"><button class="xl" id="xl"><b>📄</b><span>Excel fayl<small>butun daftar bot chatiga yuboriladi</small></span></button></div>`}`;
   if ($('#xl')) $('#xl').onclick = () => sendExcel();
   $('#ct').onclick = () => cashSheet().catch(e => toast(e.message));
+  if ($('#kb')) $('#kb').onclick = rateSheet;
+  $$('[data-main]').forEach(b => { b.onclick = () => { H.main = b.dataset.main; renderHome(); api('/api/rate', {cur: H.main}).catch(e => toast(e.message)); }; });
   $$('[data-f]').forEach(b => { b.onclick = () => { ui.filter = (ui.filter === b.dataset.f && b.classList.contains('tile')) ? 'open' : b.dataset.f; renderHome(); }; });
   $$('.row').forEach(b => { b.onclick = () => { location.hash = '#/p/' + b.dataset.id; }; });
   $$('[data-cur]').forEach(b => { b.onclick = () => { ui.cur = b.dataset.cur; renderHome(); }; });
@@ -206,6 +224,37 @@ function renderHome() {
 
 async function sendExcel(pid) {
   try { await api('/api/excel', pid ? {pid} : {}); hap('success'); toast('Excel bot chatiga yuborildi ✓'); } catch (e) { toast(e.message); }
+}
+
+// ---------- dollar kursi
+function rateSheet() {
+  const s = H.sum, st = {own: true};
+  const cashU = s.cash.UZS > 0 ? s.cash.UZS : 0;
+  sheet(`<h3>💱 Dollar kursi</h3>
+    <div class="seg" id="ra"><button data-a="1">Mening kursim</button><button data-a="">Markaziy bank</button></div>
+    <p class="ph">So'm va dollarni bitta summaga keltirish uchun. Qarzlar o'z valyutasida qoladi.</p>
+    <div class="amtrow kursrow"><span>1$ =</span><input class="in num" id="rv" inputmode="decimal" autocomplete="off" value="${sp(Math.round(H.rate))}"><span>so'm</span></div>
+    <div class="preview" id="rp"></div>
+    <div class="row2"><button class="alt" id="rx">Yopish</button><button id="rs">Saqlash</button></div>`, el => {
+    const rv = $('#rv', el);
+    const val = () => { if (!st.own) return H.rate_mb; const v = toMinor(rv.value, 'USD') / 100; return v && v < 1000 ? v * 1000 : v; };
+    const draw = () => {
+      $$('#ra button', el).forEach(b => b.classList.toggle('on', !!b.dataset.a === st.own));
+      rv.disabled = !st.own;
+      const v = val();
+      $('#rp', el).innerHTML = !v ? 'Kursni yozing' : (cashU ? `O'zimdagi ${fmt(cashU, 'UZS')} = <b>${fmt(conv({UZS: cashU}, 'USD', v), 'USD')}</b><br>` : '')
+        + `${Object.keys(s.cash).length ? 'Asosiy qoldiq' : 'Sof holat'}: <b>${fmt(conv(s.total, H.main, v), H.main, true)}</b>`;
+    };
+    $$('#ra button', el).forEach(b => { b.onclick = () => { st.own = !!b.dataset.a; if (!st.own && H.rate_mb) rv.value = sp(Math.round(H.rate_mb)); draw(); if (st.own) { rv.focus(); rv.select(); } }; });
+    if (!H.rate_mb) $('#ra', el).hidden = true;
+    rv.oninput = () => { const pos = rv.value.length - rv.selectionStart; rv.value = fmtInput(rv.value); const p = Math.max(0, rv.value.length - pos); rv.setSelectionRange(p, p); draw(); };
+    draw();
+    $('#rx', el).onclick = closeSheet;
+    $('#rs', el).onclick = async () => {
+      if (!val()) { toast('Kursni yozing'); return; }
+      try { await api('/api/rate', {rate: st.own ? val() : null}); hap('success'); closeSheet(); await route(); toast('Saqlandi ✓'); } catch (e) { toast(e.message); }
+    };
+  });
 }
 
 // ---------- o'zimdagi pul

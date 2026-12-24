@@ -105,7 +105,7 @@ def month_text(st: Store, uid, ym):
     if s["cash"] and ym >= shift(cur_m, -1):
         lines += ([] if ym == cur_m else ["<b>Hozir</b>"]) + [
             "💵 O'zingizda: <b>" + (" + ".join(("−" if v < 0 else "") + fmt(v, c) for c, v in s["cash"].items())) + "</b>",
-            f"💰 Asosiy qoldiq: <b>{st.in_total(s['total'])}</b>"]
+            f"💰 Asosiy qoldiq: <b>{st.in_total(uid, s['total'], eq=s['both'])}</b>"]
     if ym >= shift(cur_m, -1):                      # kelgusi to'lovlar faqat eng yangi hisobotlarda
         nxt = shift(ym, 1)
         a, b = month_range(nxt)
@@ -197,10 +197,13 @@ def build_xlsx(st: Store, uid, pid=None):
     s = st.summary(uid)
     if not pid and s["cash"]:                        # jadval ostida: haq − qarz + o'zidagi pul
         at = ws.max_row + 2
-        for i, (t, d) in enumerate((("", None), ("Haq − qarz", s["net"]), ("O'zimdagi pul", s["cash"]), ("ASOSIY QOLDIQ", s["total"]))):
+        rows, r = [("", None), ("Haq − qarz", s["net"]), ("O'zimdagi pul", s["cash"]), ("ASOSIY QOLDIQ", s["total"])], st.rate_of(uid)[0]
+        if s["both"] and r:                          # hammasi so'mda yoki hammasi dollarda
+            rows.append(("Jami, 1$ = " + f"{round(r):,}".replace(",", " "), {c: st.conv(uid, s["total"], c) for c in CURS}))
+        for i, (t, d) in enumerate(rows):
             for j, v in enumerate([t, "so'm", "$"] if d is None else [t, major(d.get("UZS", 0), "UZS") or 0, major(d.get("USD", 0), "USD") or 0], 1):
                 c = ws.cell(at + i, j, v)
-                c.font = Font(bold=i in (0, 3), size=12 if i == 3 else 11, color=RED if isinstance(v, (int, float)) and v < 0 else None)
+                c.font = Font(bold=i in (0, 3, 4), size=12 if i == 3 else 11, color=RED if isinstance(v, (int, float)) and v < 0 else None)
                 if d is not None and j > 1:
                     c.number_format = NUM["UZS"] if j == 2 else NUM["USD"]
 

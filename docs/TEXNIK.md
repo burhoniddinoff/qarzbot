@@ -30,8 +30,14 @@ Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu 
 - `Store.cash()` = oxirgi `set` + undan keyingi kirim/chiqim va qarz yozuvlari. Eski sanali yozuvlar va `ops.nocash = 1`
   (mol bilan berilgan, boshlang'ich qoldiq, tuzatish) hisobga kirmaydi.
 
+## Kurs
+- `users.rate`: foydalanuvchining o'z kursi, bo'sh bo'lsa `rates` dagi oxirgi Markaziy bank kursi (`Store.rate_of`).
+- `users.main_cur`: qoldiq qaysi valyutada ko'rsatiladi (bo'sh = so'm). `Store.conv` faqat ko'rsatishda ishlatiladi, bazada
+  hech narsa o'girilmaydi. Mini App'dagi `conv()` xuddi shu qoida bilan ishlaydi: birini o'zgartirsangiz, ikkinchisini ham.
+- Bankdagidan ikki barobardan ko'p farq qiladigan kurs qabul qilinmaydi (adashib yozilgan deb hisoblanadi).
+
 ## Sinovlar
-- `python tests/test_cash.py` — o'zidagi pul va asosiy qoldiq.
+- `python tests/test_cash.py` — o'zidagi pul, asosiy qoldiq va o'z kursi.
 - `python tests/test_plan.py` — bo'lib to'lash, eslatma, hisobot, Excel (tarmoqqa chiqmaydi, vaqtinchalik baza).
 - `python tests/dev_web.py` — Mini App'ni brauzerda ko'rish, namuna baza bilan: http://localhost:8067
 

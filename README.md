@@ -17,6 +17,7 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 
 | Sana | Nima o'zgardi |
 |---|---|
+| 24.12.2026 | [Dollar kursi](#dollar-kursi): o'z kursingizni kiritish, qoldiqni so'mda yoki dollarda ko'rish |
 | 24.12.2026 | [O'zimdagi pul](#ozimdagi-pul): cho'ntakdagi pul ham hisobga olinadi va asosiy qoldiq chiqadi |
 | 24.12.2026 | [Bo'lib to'lash](#bolib-tolash): qarz oylarga bo'linadi, jadval va eslatmalar o'zi tuziladi |
 | 24.12.2026 | Oylik hisobot (`/hisobot`) va butun daftar Excel faylda (`/excel`) |
@@ -43,6 +44,7 @@ Hamma o'zgarishlar: [commitlar ro'yxati](https://github.com/burhoniddinoff/qarzb
 |---|---|
 | `/holat` | jami: kim sizga, siz kimga |
 | `/pulim` | o'zingizdagi pul va asosiy qoldiq |
+| `/kurs` | dollar kursi: o'zingizniki yoki Markaziy bank |
 | `/odamlar` | odamlar ro'yxati |
 | `/muddatlar` | yaqin muddatlar va 30 kun ichida kutilayotgan pul |
 | `/hisobot` | oylik hisobot (har oyning 1-kuni o'zi ham keladi) |
@@ -73,6 +75,18 @@ to'lansa ham jadval o'zi to'g'rilanadi. Sanani surish, qoldiqni qayta bo'lish va
 Masalan haq $300, qarz $500, cho'ntakda $500 bo'lsa, asosiy qoldiq $300. Keyin qarz berilsa yoki pul qaytsa, bu summa
 o'zi o'zgaradi. Qarz bo'lmagan harakatlar: `kirim 200$ oylik`, `chiqim 50k bozor`. Pul emas, mol berilgan bo'lsa,
 yozuv ostidagi «Pulimga tegmasin» tugmasi bosiladi.
+
+## Dollar kursi
+
+<p>
+  <img align="top" src="docs/rasm/kurs.png" width="300" alt="Suhbat: kurs 12000 deb yoziladi, haq minus qarz 100 dollar minusda, asosiy qoldiq 900 dollar chiqadi">
+  &nbsp;&nbsp;
+  <img align="top" src="docs/rasm/mini_kurs.png" width="300" alt="Mini App'da dollar kursi oynasi: mening kursim yoki Markaziy bank, natija darrov ko'rinadi">
+</p>
+
+So'm va dollar aralash bo'lsa, asosiy qoldiq bitta valyutaga keltiriladi. Odatda Markaziy bank kursi olinadi. `kurs 12000` deb
+yozilsa, hisob o'z kursingizda yuradi, `kurs mb` deb yozilsa, bank kursiga qaytadi. Qoldiqni so'mda yoki dollarda ko'rsatish
+tugma bilan almashadi. Qarzlarning o'zi doim o'z valyutasida qoladi.
 
 ## Daftar (Mini App)
 

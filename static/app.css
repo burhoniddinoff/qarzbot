@@ -98,6 +98,16 @@ input{font:inherit;color:var(--text)}
 .ot{font-weight:600;font-size:14.5px}
 .on2{font-size:12.5px;color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .oa{font-weight:700;white-space:nowrap;grid-row:span 2}
+/* dollar kursi */
+.hero .lbl{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px}
+.sub .eq{font-size:16px;font-weight:600;color:var(--text);margin:0 0 5px}
+.kurs{background:none;border:0;padding:4px 0;margin:0;font:inherit;color:var(--hint);text-align:left}
+.kurs i{font-style:normal;font-weight:600;color:var(--link);margin-left:4px}
+.amtrow.kursrow{display:flex;align-items:center;gap:10px}
+.hero .mini-seg button{padding:5px 13px}
+.kursrow span{font-size:17px;font-weight:600;white-space:nowrap}
+.kursrow .in{flex:1;min-width:0}
+.kursrow .in:disabled{opacity:.6}
 /* o'zimdagi pul */
 .tile.cash{grid-column:1/-1;position:relative}
 .tile.cash b{color:var(--ok)}

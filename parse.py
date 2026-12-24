@@ -399,6 +399,28 @@ def parse_cash(text: str, force=None):
     return act, amounts, " ".join(orig.get(w, w) for w in words)[:100] or None
 
 
+def parse_rate(text: str, force=False):
+    """O'z kursi: "kurs 12000", "kurs 12 050", "1$ = 12000", "kurs mb" -> ("set", son) | ("mb", None) | ("show", None) yoki None."""
+    s = norm(text).lower().strip()
+    k = re.match(r"(?:kursim|kurs|курс)(?=[\s:=]|$)[\s:=]*", s)
+    s = s[k.end():] if k else s
+    d = re.match(r"1\s*(?:\$|dollar|usd)\s*(=|:|-)?\s*", s) or re.match(r"\$\s*1\s*(=|:|-)\s*", s)
+    if d and (k or force or d.group(1)):
+        s = s[d.end():]
+    elif not k and not force:
+        return None
+    if not s:
+        return ("show", None) if k else None
+    if re.fullmatch(r"(?:mb|markaziy bank|markaziy|bank|avto)(?: kursi)?", s):
+        return "mb", None
+    m = re.fullmatch(r"(\d[\d ]*(?:[.,]\d+)*)\s*(ming|k)?\s*(?:so'm|som|sum)?", s)
+    if not m:
+        return None                                      # "kurs puli Ali 500k berdim" — oddiy yozuv
+    n = m.group(1).replace(" ", "")
+    v = float(re.sub(r"[.,]", "", n) if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", n) else n.replace(",", ".", 1).replace(",", ""))
+    return "set", v * 1000 if m.group(2) or v < 1000 else v
+
+
 def parse_plan_only(text: str, today: date):
     """Faqat bo'lish sharti yozilganda: "6", "6 oy", "10 oyga har oy 5 da", "oyiga 200$ dan"."""
     s = _NUMRUN.sub(_numrun, norm(text).strip().lower()).strip()

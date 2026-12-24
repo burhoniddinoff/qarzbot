@@ -84,9 +84,9 @@ async def home(request):
     uid = request["uid"]
     allb, ks = st.all_bal(uid), st.kind_sums(uid)
     ppl = [person_json(st, uid, p, allb.get(p["id"], {}), ks.get(p["id"], {})) for p in st.people(uid)]
-    r, rday = st.rate("USD")
+    (r, _, own), (mb, rday) = st.rate_of(uid), st.rate("USD")
     s = st.summary(uid)
-    return web.json_response({"me": {"id": uid, "name": st.user(uid)["name"]}, "rate": r, "rate_day": rday,
+    return web.json_response({"me": {"id": uid, "name": st.user(uid)["name"]}, "rate": r, "rate_own": own, "rate_mb": mb, "rate_day": rday, "main": st.main_cur(uid),
                               "sum": s, "cash_from": {c: v["day"] for c, v in st.cash(uid).items()}, "people": ppl, "months": st.months(uid), "today": today().isoformat()})
 
 
@@ -182,6 +182,22 @@ async def move_item(request):
     if not d:
         return jerr("Sana noto'g'ri")
     st.move_item(uid, iid, d, following=bool(j.get("all")))
+    return web.json_response({"ok": True})
+
+
+async def rate_post(request):
+    """{rate: son | null (Markaziy bank)} — o'z kursi; {cur: UZS|USD} — qoldiq qaysi valyutada ko'rinadi."""
+    st: Store = request.app["st"]
+    uid, j = request["uid"], await request.json()
+    if j.get("cur") in CURS:
+        st.set_main_cur(uid, j["cur"])
+    if "rate" in j:
+        try:
+            v = None if j["rate"] is None else float(j["rate"])
+        except (TypeError, ValueError):
+            return jerr("Kursni yozing")
+        if not st.set_own_rate(uid, v):
+            return jerr("Bu kursga o'xshamaydi")
     return web.json_response({"ok": True})
 
 
@@ -430,6 +446,7 @@ def make_app(st: Store, token: str, bot=None, cache_dir=None):
     app.router.add_post("/api/item/{iid:\\d+}", move_item)
     app.router.add_post("/api/excel", excel)
     app.router.add_get("/api/cash", cash_get)
+    app.router.add_post("/api/rate", rate_post)
     app.router.add_post("/api/cash", cash_post)
     app.router.add_post("/api/op", add_op)
     app.router.add_post("/api/op/{oid:\\d+}", edit_op)

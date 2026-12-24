@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 
 import report
 from core import SIGN, Store
-from parse import parse_cash
+from parse import parse_cash, parse_rate
 
 
 def test_parse():
@@ -45,6 +45,46 @@ def test_random():
         assert st.summary(1)["total"]["USD"] == total + 700, seed
         assert "UZS" not in st.cash(1)
     N["ok"] += 1
+
+
+async def test_rate():
+    """Skrinshotdagi holat: haq 700$, qarz 800$, o'zida 12 mln so'm; 1$ ni 12 000 dan hisoblaydi."""
+    for x, w in [("kurs 12000", ("set", 12000)), ("Kurs 12.050", ("set", 12050)), ("kurs 12,1 ming", ("set", 12100)), ("1$ = 12000", ("set", 12000)),
+                 ("kurs mb", ("mb", None)), ("kurs", ("show", None)), ("kurs puli Ali 500k berdim", None), ("Ali 1$ berdim", None), ("Kursant 500k berdim", None)]:
+        ok(parse_rate(x) == w, x)
+    uid, st = 77, B.st
+    st.upsert_user(uid, "Kurs", None, allowed=1)
+    st.set_rate(B.today().isoformat(), "USD", 12065)
+    c = Client(uid, "Kurs")
+    await c.say("Ali 700$ berdim")
+    await c.say("Vali akadan 800$ oldim")
+    t = await c.say("naqd 12 mln")
+    ok("Haq − qarz: −$100" in t, "faqat dollar qarz so'mga o'girilmaydi")
+    ok("Asosiy qoldiq: +10 793 500 so'm (≈ +$895)" in t and "MB" in t, "MB kursida, ikkala valyutada")
+    t = await c.say("kurs 12000")
+    ok("sizning kursingiz" in t and "Asosiy qoldiq: +10 800 000 so'm (≈ +$900)" in t and "Markaziy bank: 12 065" in t, "o'z kursi")
+    t = await c.press("dollarda ko'rsat")
+    ok("Asosiy qoldiq: +$900 (≈ +10 800 000 so'm)" in t, "dollarda")
+    t = await c.say("📊 Holat")
+    ok("12 000 000 so'm (≈ $1 000)" in t and "+$900" in t and "1$ = 12 000 so'm, sizning kursingiz" in t, "holatda")
+    st.set_rate("2099-01-01", "USD", 12500)
+    ok(st.rate_of(uid)[0] == 12000, "MB o'zgarsa ham o'z kursi turadi")
+    ok(st.rate_of(OWNER)[0] == 12500 and st.main_cur(OWNER) == "UZS", "boshqalarga ta'sir qilmaydi")
+    st.x("DELETE FROM rates WHERE day='2099-01-01'")
+    t = await c.say("kurs 120000")
+    ok("o'xshamaydi" in t and st.rate_of(uid)[0] == 12000, "adashib yozilgan kurs olinmaydi")
+    await c.say("12 100")
+    ok(st.rate_of(uid)[0] == 12100, "keyin shunchaki son")
+    await c.cb("kr:set")
+    await c.say("Nodir 20$ berdim")
+    ok(any(p["name"] == "Nodir" for p in st.people(uid)) and st.rate_of(uid)[0] == 12100, "savol paytida oddiy qarz yozuvi")
+    t = await c.say("🗓 Hisobot")
+    ok("Asosiy qoldiq: <b>+$" in t, "hisobotda ham dollarda")
+    ws = load_workbook(io.BytesIO(report.build_xlsx(st, uid)[1]))["Umumiy"]
+    row = next(r for r in ws.iter_rows(values_only=True) if r[0] and str(r[0]).startswith("Jami, 1$"))
+    ok(row[0] == "Jami, 1$ = 12 100" and row[1] == st.conv(uid, st.summary(uid)["total"], "UZS"), "Excel'da bitta valyutada")
+    t = await c.say("kurs mb")
+    ok(not st.rate_of(uid)[2] and "MB" in t, "yana Markaziy bank")
 
 
 async def test_bot():
@@ -127,4 +167,5 @@ async def test_bot():
 if __name__ == "__main__":
     test_parse(), test_random()
     asyncio.run(test_bot())
+    asyncio.run(test_rate())
     print("hammasi o'tdi:", N["ok"])
