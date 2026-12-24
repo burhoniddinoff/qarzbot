@@ -34,3 +34,7 @@ dist/
 *.bak*
 _local_bak*/
 backup_cfg*/
+# README rasmlari
+!docs/rasm/*.png
+!docs/rasm/*.gif
+!docs/rasm/*.jpg

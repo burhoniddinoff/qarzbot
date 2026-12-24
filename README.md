@@ -1,22 +1,50 @@
-# Berdim-oldim — qarz daftari boti (@BerdimOldimBot)
+# Berdim-oldim
 
-Shaxsiy qarz va haqlarni yuritadigan Telegram bot va uning Mini App'i («Daftar» tugmasi).
-Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu repo — o'sha kodning nusxasi (12.12.2026).
+Qarz daftari boti. Oddiy gap bilan yozasiz: «Ali 500k berdim 25.12 gacha». Bot kimga, qancha va qachongacha
+ekanini tushunib, daftarga yozadi va muddati kelganda eslatadi.
 
-## Fayllar
-- `bot.py` — bot (aiogram 3): yozuvni qoralama qilib ko'rsatadi, tugma bilan tasdiqlatadi, muddat eslatmalari, tungi zaxira.
-- `parse.py` — matnni tushunish (LLMsiz): summa, valyuta (so'm / $), sana, ism, fe'l.
-- `core.py` — SQLite baza; har foydalanuvchining o'z daftari.
-- `web.py` — Mini App uchun API (aiohttp, bot jarayoni ichida); har so'rovda Telegram imzosi tekshiriladi.
-- `static/` — Mini App sahifasi (`index.html`, `app.css`, `app.js`).
-- `qarzbot.service` — systemd xizmati.
-- `config.example.json` — sozlama namunasi. Haqiqiy `config.json` (token) faqat serverda turadi.
+<p>
+  <img src="docs/rasm/suhbat.gif" width="300" alt="Jonli ko'rinish: qarz oddiy gap bilan yoziladi, bot uni ajratib ko'rsatadi va tugma bilan tasdiqlanadi">
+  &nbsp;&nbsp;
+  <img src="docs/rasm/mini.png" width="300" alt="Daftar Mini App'i: jami haq va qarz, odamlar ro'yxati">
+</p>
 
-## Bu yerda yo'q narsalar
-- Baza (`qarz.db`), zaxiralar, log va `config.json` — repoga kirmaydi.
-- Sinovlar (`test_parse.py`, `test_core.py`, `test_bot.py`, `test_web.py`) va `dev_web.py` — hozircha faqat kod yozilgan kompyuterda; o'sha yerdan qo'shish kerak.
+Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi uchun)](docs/TEXNIK.md)
 
-## O'rnatish
-1. `python -m venv venv` va `venv/bin/pip install -r requirements.txt`.
-2. `config.example.json` ni `config.json` qilib to'ldirish.
-3. `qarzbot.service` ni `/etc/systemd/system/` ga qo'yib, `systemctl enable --now qarzbot`.
+*Rasmlardagi ismlar va summalar namunaviy. Suhbat rasmlari bot kodining haqiqiy javoblaridan chizilgan.*
+
+## Botga yozish
+
+<p>
+  <img src="docs/rasm/yozish.png" width="300" alt="Suhbat: qarz yoziladi, bot ism, summa va muddatni ajratib tasdiqlatadi">
+  &nbsp;&nbsp;
+  <img src="docs/rasm/holat.png" width="300" alt="Holat: kim sizga qarzdor, siz kimga qarzdorsiz va jami">
+</p>
+
+- Summa: `500k`, `2 mln`, `300 ming`, `100$`. So'm va dollar alohida yuritiladi.
+- Muddat: `25.12 gacha`, `ertaga`, `1 haftaga`, `2 oyga`. Yozilmasa ham bo'ladi.
+- Bitta xabarda bir nechta qator yozilsa, hammasi birdan kiritiladi.
+- Bot avval tushunganini ko'rsatadi, tugma bosilgandan keyingina yoziladi. Xato bo'lsa bekor qilinadi.
+- Sun'iy intellekt ishlatilmaydi, matn oddiy qoidalar bilan ajratiladi.
+
+| Buyruq | Nima chiqadi |
+|---|---|
+| `/holat` | jami: kim sizga, siz kimga |
+| `/odamlar` | odamlar ro'yxati |
+| `/yordam` | qanday yoziladi |
+
+## Daftar (Mini App)
+
+<p>
+  <img src="docs/rasm/mini_odam.png" width="280" alt="Bitta odam sahifasi: u bilan hamma berdi-oldilar va qoldiq">
+  <img src="docs/rasm/mini_yozish.png" width="280" alt="Yangi yozuv oynasi: berdim yoki oldim, summa, valyuta, muddat">
+  <img src="docs/rasm/mini_tungi.png" width="280" alt="Daftarning tungi ko'rinishi">
+</p>
+
+«Daftar» tugmasi bilan ochiladi: odamlar, har biri bilan tarix, yangi yozuv. Kunduzgi va tungi ko'rinish Telegram
+mavzusiga qarab almashadi.
+
+## Kim nimani ko'radi
+
+Har kimning daftari o'ziniki, boshqasi ko'ra olmaydi. Kirish bot egasining ruxsati bilan ochiladi. Mini App har so'rovda
+Telegram imzosini tekshiradi.
