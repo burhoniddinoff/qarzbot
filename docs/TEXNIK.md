@@ -3,12 +3,13 @@
 Umumiy tanishuv: [README](../README.md)
 
 Shaxsiy qarz va haqlarni yuritadigan Telegram bot va uning Mini App'i («Daftar» tugmasi).
-Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu repo — o'sha kodning nusxasi (12.12.2026).
+Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu repo — o'sha kodning nusxasi (24.12.2026).
 
 ## Fayllar
 - `bot.py` — bot (aiogram 3): yozuvni qoralama qilib ko'rsatadi, tugma bilan tasdiqlatadi, muddat eslatmalari, tungi zaxira.
 - `parse.py` — matnni tushunish (LLMsiz): summa, valyuta (so'm / $), sana, ism, fe'l.
 - `core.py` — SQLite baza; har foydalanuvchining o'z daftari.
+- `report.py` — oylik hisobot matni va Excel fayl (openpyxl). Faqat o'qiydi.
 - `web.py` — Mini App uchun API (aiohttp, bot jarayoni ichida); har so'rovda Telegram imzosi tekshiriladi.
 - `static/` — Mini App sahifasi (`index.html`, `app.css`, `app.js`).
 - `qarzbot.service` — systemd xizmati.
@@ -16,7 +17,17 @@ Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu 
 
 ## Bu yerda yo'q narsalar
 - Baza (`qarz.db`), zaxiralar, log va `config.json` — repoga kirmaydi.
-- Sinovlar (`test_parse.py`, `test_core.py`, `test_bot.py`, `test_web.py`) va `dev_web.py` — hozircha faqat kod yozilgan kompyuterda; o'sha yerdan qo'shish kerak.
+- 8-dekabrdagi eski sinovlar (`test_parse.py`, `test_core.py`, `test_bot.py`, `test_web.py`) — faqat kod yozilgan kompyuterda.
+
+## Bo'lib to'lash qanday saqlanadi
+- `plans` — jadval (kim, valyuta, yo'nalish, qaysi yozuvdan), `plan_items` — to'lovlar (sana, summa, eslatma bosqichi).
+- To'langani saqlanmaydi: `Store.schedule()` uni yozuvlardan hisoblaydi. Jadvaldan keyingi har qaytarish eng yaqin sanadan
+  yopadi, jadval qoldig'i umumiy qoldiqdan oshmaydi. Shu sabab bekor qilish va tahrirlashda alohida tuzatish kerak emas.
+- `people.due` jadvalli odamda doim keyingi to'lov sanasi (`plan_due = 1`), shuning uchun ro'yxat va saralash o'zgarmagan.
+
+## Sinovlar
+- `python tests/test_plan.py` — bo'lib to'lash, eslatma, hisobot, Excel (tarmoqqa chiqmaydi, vaqtinchalik baza).
+- `python tests/dev_web.py` — Mini App'ni brauzerda ko'rish, namuna baza bilan: http://localhost:8067
 
 ## O'rnatish
 1. `python -m venv venv` va `venv/bin/pip install -r requirements.txt`.

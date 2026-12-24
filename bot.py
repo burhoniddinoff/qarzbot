@@ -18,13 +18,14 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
-from aiogram.types import (BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
+from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
                            InputMediaPhoto, KeyboardButton, MenuButtonWebApp, Message, ReplyKeyboardMarkup,
                            WebAppInfo)
 
-from core import (CURS, Store, bal_lines, bal_short, commit_batch, days_left, days_word, decide, dfmt,
-                  due_stage, fmt, kind_text, now, plan_batch, to_minor, today)
-from parse import add_months, name_guess, parse, parse_due_only
+from core import (CURS, SIGN, Store, bal_lines, bal_short, build_plan, commit_batch, days_left, days_word, decide, dfmt,
+                  due_stage, fmt, kind_text, now, per_minor, plan_batch, plan_sign, to_minor, today)
+from parse import add_months, name_guess, parse, parse_due_only, parse_plan_only
+from report import build_xlsx, month_name, month_text, pay_lines, shift
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG = json.load(open(os.environ.get("QARZ_CFG", os.path.join(HERE, "config.json")), encoding="utf-8-sig"))
@@ -41,12 +42,14 @@ def E(v):
 
 
 PEND = {}       # token -> {"uid", "ts", ...}  (qoralama yoki import; xotirada)
-AWAIT = {}      # uid -> (holat, qiymat): due / name / dname / bname
+AWAIT = {}      # uid -> (holat, qiymat): due / name / dname / bname / ipay / imove / plan
 
 SHORT = {"lend": "⬆️ berdingiz", "borrow": "⬇️ oldingiz", "repaid": "↩️ qaytardi", "i_repaid": "↪️ qaytardingiz"}
 MENU = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📊 Holat"), KeyboardButton(text="📒 Odamlar")],
-                                     [KeyboardButton(text="⏰ Muddatlar"), KeyboardButton(text="❓ Yordam")]],
+                                     [KeyboardButton(text="⏰ Muddatlar"), KeyboardButton(text="🗓 Hisobot")],
+                                     [KeyboardButton(text="📄 Excel"), KeyboardButton(text="❓ Yordam")]],
                            resize_keyboard=True, input_field_placeholder="Masalan: Ali 500k berdim")
+MENU_V = "2"                   # tugmalar o'zgarsa oshiriladi — har kimga keyingi xabarida yangi menyu boradi
 HELP = """<b>Qanday yoziladi</b> — oddiy gap bilan:
 <code>Ali 500k berdim</code> — Ali sizga qarz
 <code>Validan 200$ oldim</code> — siz Valiga qarz
@@ -57,13 +60,21 @@ HELP = """<b>Qanday yoziladi</b> — oddiy gap bilan:
 <code>Ali 1000$ qoldi</code> — qoldiqni tekshirish yoki tuzatish
 <code>Ali</code> — Ali kartasi
 
+<b>Bo'lib to'lash</b> — har oy bir xil summadan:
+<code>Ali 1000$ berdim 6 oyga bo'lib</code>
+<code>Ali 1000$ berdim 6 oyga bo'lib har oy 25 da</code>
+<code>Ali 1000$ berdim oyiga 200$ dan</code>
+<code>Ali 1000$ berdim 24.06 gacha har oy bo'lib</code>
+Jadval o'zi tuziladi, har to'lovdan oldin eslatma keladi, qaytgan pul eng yaqin sanadan yopib boradi. Eski qarzni ham bo'lish mumkin: odam kartasida «📆 Bo'lib to'lash».
+
 <b>Summa:</b> 500k, 500 ming, 1,5 mln, 2 500 000, $200, 200 dollar
 <b>Muddat:</b> 20.12 gacha, ertaga, 1 haftaga, 2 oyga, yanvar oxiri
 <b>Eski sana:</b> qator boshida — <code>01.11 Ali 500k berdim</code>
 <b>Ko'p qator</b> bitta xabarda — hammasi birdan kiritiladi (ismsiz qatorlar oldingi odamniki).
 <b>Rasm</b> (chek, tilxat) yuborsangiz — oxirgi yozuvga biriktiriladi.
 
-Har yozuvdan keyin <b>↩️ Bekor qilish</b> tugmasi bor. /bekor — oxirgi yozuvni bekor qilish."""
+Har yozuvdan keyin <b>↩️ Bekor qilish</b> tugmasi bor. /bekor — oxirgi yozuvni bekor qilish.
+/hisobot — oylik hisobot (har oyning 1-kuni o'zi ham keladi), /excel — daftar Excel faylda."""
 
 
 WEBAPP = CFG.get("webapp_url")
@@ -117,7 +128,15 @@ def op_view(uid, oid, before=None, head="✅ <b>Yozildi</b>"):
     lines = [head + (f" · {dfmt(o['day'])}" if o["day"] != today().isoformat() else ""),
              f"👤 <b>{name}</b>" + (" 🆕" if o["new_person"] else ""),
              f"{kind_text(o['kind'], name)}: <b>{fmt(o['amount'], o['cur'])}</b>"]
-    if p["due"]:
+    sched = st.schedule(uid, p["id"])
+    nx = next((i for i in sched if i["rest"]), None)
+    if o["kind"] in ("lend", "borrow") and st.one("SELECT 1 FROM plans WHERE op_id=? AND deleted IS NULL", oid) and nx:
+        lines += sched_lines([i for i in sched if i["cur"] == o["cur"]], 12)
+    elif nx:
+        lines.append(next_line(nx))
+    elif sched and SIGN[o["kind"]] == -sched[-1]["dir"]:
+        lines.append("📆 Bo'lib to'lash tugadi — hammasi to'landi")
+    elif p["due"]:
         lines.append(f"📅 Muddat: {dfmt(p['due'])} ({days_word(p['due'])})")
     if o["note"]:
         lines.append(f"📝 {E(o['note'])}")
@@ -130,8 +149,133 @@ def op_view(uid, oid, before=None, head="✅ <b>Yozildi</b>"):
         elif before * after < 0:
             lines.append("⚠️ Qoldiq teskari tomonga o'tdi — tekshirib ko'ring")
     lines += ["━━━━━━━━━━"] + bal_lines(name, b)
-    return "\n".join(lines), kb([("↩️ Bekor qilish", f"u:{oid}"), ("📅 Muddat", f"d:{p['id']}")],
+    return "\n".join(lines), kb([("↩️ Bekor qilish", f"u:{oid}"), ("📆 Jadval", f"v:{p['id']}") if nx else ("📅 Muddat", f"d:{p['id']}")],
+                                [("📆 Bo'lib to'lash", f"pn:{p['id']}:{o['cur']}")] if not nx and b.get(o["cur"]) and o["kind"] in ("lend", "borrow") else None,
                                 [(f"👤 {p['name'][:28]}", f"c:{p['id']}")])
+
+
+# ---------- bo'lib to'lash ko'rinishlari
+def next_line(i):
+    part = f" (jami {fmt(i['amount'], i['cur'])} dan)" if i["paid"] else ""
+    return f"📆 Keyingi to'lov: <b>{dfmt(i['day'])} — {fmt(i['rest'], i['cur'])}</b>{part}, {days_word(i['day'])}"
+
+
+def sched_lines(items, limit=16):
+    """Bitta valyutadagi to'lovlar ro'yxati; uzun bo'lsa to'langanlari va oxiri yig'iladi."""
+    done = [i for i in items if not i["rest"]]
+    nx = next((i for i in items if i["rest"]), None)
+    lines = [f"📆 <b>Bo'lib to'lash</b> — {len(items)} ta to'lov"]
+    hide = {i["id"] for i in done[:-2]} if len(items) > limit else set()
+    if hide:
+        lines.append(f"✅ dastlabki {len(hide)} ta to'lov yopilgan")
+    shown = 0
+    for n, i in enumerate(items, 1):
+        if i["id"] in hide:
+            continue
+        if shown >= limit and len(items) - n > 0:
+            lines.append(f"… yana {len(items) - n + 1} ta, oxirgisi {dfmt(items[-1]['day'])}")
+            break
+        shown += 1
+        mark = "✅" if not i["rest"] else "⚠️" if days_left(i["day"]) < 0 else "👉" if i is nx else "▫️"
+        t = f"{mark} {n}. {dfmt(i['day'])} — {fmt(i['amount'], i['cur'])}"
+        if i["rest"] and i["paid"]:
+            t += f" (qoldi {fmt(i['rest'], i['cur'])})"
+        lines.append(t)
+    return lines
+
+
+def pay_rows(items):
+    """Eng yaqin to'lov (va vaqti kelgan bir nechtasi) uchun «To'ladi» tugmalari."""
+    left = [i for i in items if i["rest"]]
+    if not left:
+        return []
+    f = left[0]
+    same = [i for i in left if (i["cur"], i["dir"]) == (f["cur"], f["dir"])]
+    word = "To'ladi" if f["dir"] > 0 else "To'ladim"
+    rows = [[(f"✅ {word}: {fmt(f['rest'], f['cur'])}", f"ip:{f['id']}")]]
+    now_ = [i for i in same if days_left(i["day"]) <= 0]
+    if len(now_) > 1:
+        rows.append([(f"✅ {word} hammasini ({len(now_)} ta): {fmt(sum(i['rest'] for i in now_), f['cur'])}", f"ip:{now_[-1]['id']}")])
+    return rows
+
+
+def plan_view(uid, pid, head=None):
+    p = st.person(uid, pid)
+    items = st.schedule(uid, pid)
+    b = st.bal(uid, pid)
+    left = [i for i in items if i["rest"]]
+    lines = ([head, ""] if head else []) + [f"👤 <b>{E(p['name'])}</b>"]
+    if not left:
+        return "\n".join(lines + bal_lines(E(p["name"]), b) + ["📆 Bo'lib to'lash jadvali yo'q"]), \
+            kb([("📆 Bo'lib to'lash", f"pn:{pid}")] if b else None, [("👤 Karta", f"cb:{pid}")])
+    for cur in CURS:
+        its = [i for i in items if i["cur"] == cur]
+        if not any(i["rest"] for i in its):
+            continue
+        tot, paid = sum(i["amount"] for i in its), sum(i["paid"] for i in its)
+        lines += sched_lines(its) + [f"💵 To'landi: {fmt(paid, cur)} / {fmt(tot, cur)} ({round(paid * 100 / tot)}%)"]
+        out = abs(b.get(cur, 0)) - (tot - paid)
+        if out > 0:
+            lines.append(f"➕ Jadvaldan tashqari qarz: {fmt(out, cur)}")
+    lines += ["━━━━━━━━━━"] + bal_lines(E(p["name"]), b) + [next_line(left[0])]
+    f = left[0]
+    return "\n".join(lines), kb(*pay_rows(items), [("✍️ Boshqa summa", f"iw:{pid}:{f['cur']}"), ("📅 Sanani surish", f"im:{f['id']}")],
+                                [("✏️ Qayta bo'lish", f"pn:{pid}:{f['cur']}"), ("❌ Jadvalsiz", f"px:{pid}")], [("👤 Karta", f"cb:{pid}")])
+
+
+def plan_menu(uid, pid, cur=None):
+    """Qarzni necha oyga bo'lishni so'rash."""
+    p, b = st.person(uid, pid), st.bal(uid, pid)
+    if not b:
+        return "⚪ Hisob yopiq — bo'ladigan qarz yo'q.", None
+    if not cur or not b.get(cur):
+        if len(b) > 1:
+            return f"📆 <b>{E(p['name'])}</b> — qaysi qarzni bo'lamiz?", kb(*[[(fmt(b[c], c), f"pn:{pid}:{c}")] for c in CURS if b.get(c)])
+        cur = next(iter(b))
+    v = abs(b[cur])
+    top = None
+    if p["due"] and not p["plan_due"]:
+        its = build_plan(v, cur, {"last": date.fromisoformat(p["due"])}, today())
+        if its:
+            top = [(f"📅 {len(its)} oy, oxirgisi {dfmt(p['due'])}", f"pm:{pid}:{cur}:L")]
+    btn = [(f"{n} oy", f"pm:{pid}:{cur}:{n}") for n in (2, 3, 4, 5, 6, 8, 10, 12)]
+    return (f"📆 <b>{E(p['name'])}</b> — <b>{fmt(v, cur)}</b> ni necha oyga bo'lamiz?\n"
+            "Boshqacha bo'lsa yozing: <code>9 oy har oy 25 da</code> yoki <code>oyiga 200$ dan</code>",
+            kb(top, btn[:4], btn[4:], [("✍️ O'zim yozaman", f"pw:{pid}:{cur}")]))
+
+
+def make_plan(uid, pid, cur, spec):
+    """Jadval tuzadi. Oldin jadval bo'lgan va yangi sana aytilmagan bo'lsa — to'lov kuni avvalgidek qoladi."""
+    nx = next((i for i in st.schedule(uid, pid) if i["rest"] and i["cur"] == cur), None)
+    if nx and not any(spec.get(k) for k in ("first", "last", "day")):
+        d = date.fromisoformat(nx["day"])
+        spec = dict(spec, **({"first": d} if d > today() else {"day": d.day}))
+    return st.make_plan(uid, pid, cur, spec)
+
+
+def move_menu(uid, iid):
+    it = st.item(uid, iid)
+    d = max(today(), date.fromisoformat(it["day"]))
+    opts = [("+3 kun", d + timedelta(days=3)), ("+1 hafta", d + timedelta(days=7)), ("+2 hafta", d + timedelta(days=14)), ("+1 oy", add_months(d, 1))]
+    btn = [(f"{t} ({x.strftime('%d.%m')})", f"is:{iid}:{x.isoformat()}") for t, x in opts]
+    return (f"📅 <b>{E(st.person(uid, it['person_id'])['name'])}</b>: {dfmt(it['day'])} dagi to'lovni qachonga suramiz?",
+            kb(btn[:2], btn[2:], [("⏭ Hammasini 1 oyga surish", f"ia:{iid}")],
+               [("✍️ Sana yozaman", f"iy:{iid}"), ("⬅️ Jadval", f"vb:{it['person_id']}")]))
+
+
+def pay_item(uid, iid):
+    """«To'ladi» tugmasi: shu to'lovgacha bo'lgan qoldiqni qaytarish qilib yozadi. -> (matn, tugmalar)."""
+    it = st.item(uid, iid)
+    if not it:
+        return "Bu to'lov topilmadi.", None
+    pid = it["person_id"]
+    left = [i for i in st.schedule(uid, pid) if i["rest"] and (i["cur"], i["dir"]) == (it["cur"], it["dir"])]
+    pos = next((n for n, i in enumerate(left) if i["id"] == iid), None)
+    if pos is None:
+        return plan_view(uid, pid, "👌 Bu to'lov allaqachon yopilgan.")
+    amount, before = sum(i["rest"] for i in left[:pos + 1]), st.bal(uid, pid).get(it["cur"], 0)
+    oid = st.add_op(uid, pid, "repaid" if it["dir"] > 0 else "i_repaid", amount, it["cur"], note="bo'lib to'lash", src="jadval")
+    return op_view(uid, oid, before=before)
 
 
 def op_line(o):
@@ -147,7 +291,13 @@ def card_view(uid, pid):
         return "Bu odam o'chirilgan.", None
     b = st.bal(uid, pid)
     lines = [f"👤 <b>{E(p['name'])}</b>"] + bal_lines(E(p["name"]), b)
-    lines.append(f"📅 Muddat: {dfmt(p['due'])} ({days_word(p['due'])})" if p["due"] else "📅 Muddat yo'q")
+    sched = st.schedule(uid, pid)
+    nx = next((i for i in sched if i["rest"]), None)
+    if nx:
+        its = [i for i in sched if i["cur"] == nx["cur"]]
+        lines += [next_line(nx), f"      {sum(not i['rest'] for i in its)} / {len(its)} to'lov yopilgan, oxirgisi {dfmt(its[-1]['day'])}"]
+    else:
+        lines.append(f"📅 Muddat: {dfmt(p['due'])} ({days_word(p['due'])})" if p["due"] else "📅 Muddat yo'q")
     ops = st.ops_of(uid, pid, 8)
     if ops:
         lines += ["", "<b>Oxirgi yozuvlar:</b>"] + [op_line(o) for o in ops]
@@ -156,7 +306,9 @@ def card_view(uid, pid):
             lines.append(f"… jami {n} ta yozuv")
     nph = len(st.photos(uid, pid))
     return "\n".join(lines), kb(
-        [("✅ Hisobni yopish", f"s:{pid}"), ("📅 Muddat", f"d:{pid}")] if b else [("📅 Muddat", f"d:{pid}")],
+        *(pay_rows(sched)[:1] if nx else []),
+        [("✅ Hisobni yopish", f"s:{pid}"), ("📆 Jadval", f"vb:{pid}") if nx else ("📅 Muddat", f"d:{pid}")] if b else [("📅 Muddat", f"d:{pid}")],
+        [("📆 Bo'lib to'lash", f"pn:{pid}")] if b and not nx else None,
         [("📜 Tarix", f"h:{pid}:0")] + ([(f"📎 Cheklar ({nph})", f"f:{pid}")] if nph else []),
         [("✏️ Ismi", f"n:{pid}"), ("🗑 O'chirish", f"x:{pid}")])
 
@@ -239,9 +391,22 @@ def dues_view(uid):
         return "⏰ Muddat qo'yilgan ochiq qarz yo'q.", None
     lines = ["⏰ <b>Muddatlar</b>"]
     for p in ppl:
-        n = days_left(p["due"])
+        n, b = days_left(p["due"]), allb[p["id"]]
         mark = "⚠️" if n < 0 else "🔔" if n <= 3 else "📅"
-        lines.append(f"{mark} {dfmt(p['due'])} <b>{E(p['name'])}</b> — {bal_short(allb[p['id']])} ({days_word(p['due'])})")
+        left = [i for i in st.schedule(uid, p["id"]) if i["rest"]]
+        if left:                                     # jadvalda: vaqti kelganlari yoki eng yaqini
+            due = [i for i in left if days_left(i["day"]) <= 0] or left[:1]
+            what = {}
+            for i in due:
+                what[i["cur"]] = what.get(i["cur"], 0) + i["dir"] * i["rest"]
+            txt = bal_short(what) + (f", {len(due)} ta to'lov" if len(due) > 1 else "") + f" · jami {bal_short(b)}"
+        else:
+            txt = bal_short(b)
+        side = "🟢" if all(v > 0 for v in b.values()) else "🔴" if all(v < 0 for v in b.values()) else "🟡"
+        lines.append(f"{mark} {dfmt(p['due'])} {side} <b>{E(p['name'])}</b> — {txt} ({days_word(p['due'])})")
+    soon = st.expected(uid, today(), today() + timedelta(days=30))
+    if len(soon) > 1:
+        lines += ["", "📆 <b>30 kun ichida</b>", pay_lines(soon, 0)[-1]]
     return "\n".join(lines), kb(*[[(f"👤 {p['name'][:30]}", f"c:{p['id']}")] for p in ppl[:10]])
 
 
@@ -261,7 +426,7 @@ def new_draft(uid, text, photo=None):
     e = parse(text, today())
     mt = st.match(uid, e.tokens)
     d = dict(uid=uid, src=text.strip(), tokens=e.tokens, amount=e.amount, cur=e.cur, unsure=e.unsure_amount,
-             action=e.action, sign=e.sign, due=e.due, day=e.opdate, photo=photo, pid=None, new=None, mode=None,
+             action=e.action, sign=plan_sign(e), plan=e.plan, due=e.due, day=e.opdate, photo=photo, pid=None, new=None, mode=None,
              cands=[], n=mt["n"], hint=mt.get("hint"), kind=None)
     if mt["st"] == "one":
         d["pid"] = mt["p"]["id"]
@@ -346,7 +511,18 @@ def save(d, kind, minor, cur, bal, note=None):
         d["pid"], fresh = st.add_person(uid, d["new"]), 1
     note = note or (" ".join(d["tokens"][d["n"]:]) or None)
     oid = st.add_op(uid, d["pid"], kind, minor, cur, d["day"], d["due"], note, d["photo"], d["src"], new_person=fresh)
+    ask = False
+    if d.get("plan") and kind in ("lend", "borrow"):
+        items = build_plan(minor, cur, d["plan"], d["day"] or today())
+        if items:
+            st.add_plan(uid, d["pid"], cur, SIGN[kind], items, op_id=oid, per=per_minor(d["plan"], cur))
+        else:
+            ask = True
     text, markup = op_view(uid, oid, before=bal)
+    if ask:                                          # "bo'lib to'laydi" deyilgan, lekin necha oyga ekani yo'q
+        t2, k2 = plan_menu(uid, d["pid"], cur)
+        text += "\n\n" + t2
+        markup.inline_keyboard = k2.inline_keyboard + [r for r in markup.inline_keyboard if not r[0].callback_data.startswith("pn:")]
     return text, markup, oid
 
 
@@ -396,6 +572,7 @@ def batch_preview(uid, tok, items):
         elif it["ok"]:
             lines.append(f"{it['i']}. {it['day'].strftime('%d.%m.%y')} {wname} — {SHORT[it['kind']]} "
                          f"<b>{fmt(it['minor'], it['cur'])}</b>" + (f" · 📅 {dfmt(it['due'])}" if it.get("due") else "")
+                         + (f" · 📆 {len(it['plan'])} ta to'lovga, {dfmt(it['plan'][0][0])} dan" if it.get("plan") else "")
                          + (f" · {E(it['note'])}" if it.get("note") else ""))
         else:
             bad.append(f"❔ {it['i']}. «{E(it['line'][:60])}» — {it['why']}")
@@ -472,6 +649,7 @@ async def start(m: Message):
     await m.answer(f"👋 Assalomu alaykum, {E(m.from_user.first_name)}!\nBu — qarz daftaringiz. "
                    "Kim sizga, siz kimga qarz — oddiy gap bilan yozing, men hisoblab, muddatini eslatib turaman.\n\n"
                    + HELP, reply_markup=MENU)
+    st.meta(f"menu:{m.from_user.id}", MENU_V)
     if m.from_user.id == OWNER:          # /start dan oldin yuborilmay qolgan zaxira
         try:
             await run_backup(m.bot)
@@ -483,6 +661,18 @@ async def start(m: Message):
 @rt.message(F.text == "❓ Yordam")
 async def help_(m: Message):
     await m.answer(HELP, reply_markup=MENU)
+    st.meta(f"menu:{m.from_user.id}", MENU_V)
+
+
+@rt.message.middleware()
+async def new_menu(handler, m: Message, data):
+    """Menyu tugmalari yangilangan bo'lsa — odamning keyingi xabaridan so'ng bir marta yangisini beradi."""
+    res = await handler(m, data)
+    if allowed(m.from_user) and st.meta(f"menu:{m.from_user.id}") != MENU_V:
+        st.meta(f"menu:{m.from_user.id}", MENU_V)
+        await m.answer("🆕 Botda yangilik: qarzni oylarga <b>bo'lib to'lash</b>, <b>🗓 Hisobot</b> va <b>📄 Excel</b>.\n"
+                       "Masalan: <code>Ali 1000$ berdim 6 oyga bo'lib</code>. Batafsil: /yordam", reply_markup=MENU)
+    return res
 
 
 @rt.message(Command("holat"))
@@ -506,6 +696,37 @@ async def odamlar(m: Message):
 async def muddatlar(m: Message):
     t, k = dues_view(m.from_user.id)
     await m.answer(t, reply_markup=k)
+
+
+def report_view(uid, ym):
+    cur = today().strftime("%Y-%m")
+    t = month_text(st, uid, ym) or f"🗓 <b>{month_name(ym)}</b>\nBu oyda yozuv yo'q."
+    first = st.one("SELECT MIN(day) d FROM ops WHERE user_id=? AND deleted IS NULL", uid)["d"]
+    nav = [(f"⬅️ {month_name(shift(ym, -1))}", f"mr:{shift(ym, -1)}")] if first and first[:7] < ym else []
+    if ym < cur:
+        nav.append((f"{month_name(shift(ym, 1))} ➡️", f"mr:{shift(ym, 1)}"))
+    return t[:4000], kb(nav, [("📄 Excel", "ex")])
+
+
+async def send_excel(bot: Bot, uid, pid=None):
+    name, data = build_xlsx(st, uid, pid)
+    who = f"<b>{E(st.person(uid, pid)['name'])}</b> bilan hisob" if pid else "Qarz daftaringiz"
+    await bot.send_document(uid, BufferedInputFile(data, name), caption=f"📄 {who}, {dfmt(today())} holati")
+
+
+@rt.message(Command("hisobot"))
+@rt.message(F.text == "🗓 Hisobot")
+async def hisobot(m: Message):
+    t, k = report_view(m.from_user.id, today().strftime("%Y-%m"))
+    await m.answer(t, reply_markup=k)
+
+
+@rt.message(Command("excel"))
+@rt.message(F.text == "📄 Excel")
+async def excel(m: Message):
+    if not st.people(m.from_user.id):
+        return await m.answer("📄 Daftar hali bo'sh — Excel uchun yozuv yo'q.")
+    await send_excel(m.bot, m.from_user.id)
 
 
 @rt.message(Command("bekor"))
@@ -552,8 +773,15 @@ async def text_msg(m: Message):
             if not d:
                 AWAIT[uid] = aw
                 return await m.answer("📅 Sanani tushunmadim. Masalan: <code>25.12</code>, <code>ertaga</code>, <code>2 haftaga</code>")
+            if st.next_pay(uid, val):
+                t, k = plan_view(uid, val, "📆 Bu qarz bo'lib to'lanadi — sanani jadvaldan suring.")
+                return await m.answer(t, reply_markup=k)
             st.set_due(uid, val, d)
             return await m.answer(f"📅 <b>{E(st.person(uid, val)['name'])}</b>: muddat {dfmt(d)} ({days_word(d)})")
+        if kind in ("ipay", "imove", "plan"):
+            done = await plan_input(m, uid, kind, val, text)
+            if done:
+                return
         if kind == "name":
             name = text[:64]
             if any(p["name"].lower() == name.lower() and p["id"] != val for p in st.people(uid)):
@@ -580,6 +808,46 @@ async def text_msg(m: Message):
                 ("new", name_guess(text.split())[0] or text[:64], name_guess(text.split())[0] or text[:64])
             return await start_batch(m, uid, PEND[val]["batch"], base, val)
     await handle_text(m, text)
+
+
+async def plan_input(m: Message, uid, kind, val, text):
+    """Jadval uchun yozilgan javob: to'lov summasi, yangi sana yoki bo'lish sharti. False — bu oddiy yozuv ekan."""
+    e = parse(text, today())
+    if kind in ("ipay", "plan") and (e.action or st.match(uid, e.tokens)["st"] == "one"):
+        return False                                   # "Ali 500k berdim" — savolga javob emas
+    if kind == "imove":
+        d, it = parse_due_only(text, today()), st.item(uid, val)
+        if not d or d < today():
+            AWAIT[uid] = (kind, val)
+            await m.answer("📅 Sanani tushunmadim. Masalan: <code>25.12</code>, <code>ertaga</code>, <code>2 haftaga</code>")
+            return True
+        st.move_item(uid, val, d)
+        t, k = plan_view(uid, it["person_id"], f"📅 To'lov {dfmt(d)} ga surildi.")
+    elif kind == "ipay":
+        pid, cur = val
+        if not e.amount:
+            AWAIT[uid] = (kind, val)
+            await m.answer("💵 Summani tushunmadim. Masalan: <code>150</code>, <code>500k</code>, <code>100$</code>")
+            return True
+        c = e.cur or cur
+        bal = st.bal(uid, pid).get(c, 0)
+        if not bal:
+            await m.answer(f"⚪ Bu valyutada ochiq qarz yo'q ({'dollar' if c == 'USD' else 'so`m'}).".replace("`", "'"))
+            return True
+        minor = to_minor(e.amount * (1000 if e.unsure_amount and c == "UZS" else 1), c)
+        oid = st.add_op(uid, pid, "repaid" if bal > 0 else "i_repaid", minor, c, e.opdate, note="bo'lib to'lash", src=text)
+        t, k = op_view(uid, oid, before=bal)
+    else:
+        pid, cur = val
+        spec = parse_plan_only(text, today())
+        items = spec and make_plan(uid, pid, cur, spec)
+        if not items:
+            AWAIT[uid] = (kind, val)
+            await m.answer("📆 Tushunmadim. Masalan: <code>6 oy</code>, <code>9 oy har oy 25 da</code>, <code>oyiga 200$ dan</code>")
+            return True
+        t, k = plan_view(uid, pid, "✅ <b>Jadval tuzildi</b>")
+    await m.answer(t, reply_markup=k)
+    return True
 
 
 # ======================= tugmalar
@@ -647,6 +915,61 @@ async def route(c: CallbackQuery, uid, cmd, a):
     if cmd == "cb":
         t, k = card_view(uid, int(a[1]))
         return await edit(c, t, k)
+    if cmd in ("d", "dd", "dn", "dw") and st.next_pay(uid, int(a[1])):       # jadvalli qarzda bitta umumiy muddat yo'q
+        t, k = plan_view(uid, int(a[1]))
+        return await (c.message.answer(t, reply_markup=k) if cmd == "d" else edit(c, t, k))
+    if cmd in ("v", "vb"):
+        t, k = plan_view(uid, int(a[1]))
+        return await (c.message.answer(t, reply_markup=k) if cmd == "v" else edit(c, t, k))
+    if cmd == "pn":
+        t, k = plan_menu(uid, int(a[1]), a[2] if len(a) > 2 else None)
+        return await c.message.answer(t, reply_markup=k)
+    if cmd == "pm":
+        pid, cur = int(a[1]), a[2]
+        p = st.person(uid, pid)
+        spec = {"last": date.fromisoformat(p["due"])} if a[3] == "L" and p["due"] else {"n": int(a[3])} if a[3].isdigit() else None
+        if not spec or not make_plan(uid, pid, cur, spec):
+            return await edit(c, "Bu qarzni bunday bo'lib bo'lmadi — qoldiq o'zgargan bo'lishi mumkin.", kb([("👤 Karta", f"cb:{pid}")]))
+        t, k = plan_view(uid, pid, "✅ <b>Jadval tuzildi</b>")
+        return await edit(c, t, k)
+    if cmd == "pw":
+        AWAIT[uid] = ("plan", (int(a[1]), a[2]))
+        return await c.message.answer("✍️ Qanday bo'lamiz? Yozing:\n<code>9 oy</code>\n<code>6 oy har oy 25 da</code>\n"
+                                      "<code>6 oy 25.01 dan boshlab</code>\n<code>oyiga 200$ dan</code>")
+    if cmd == "px":
+        p = st.person(uid, int(a[1]))
+        return await c.message.answer(f"❌ <b>{E(p['name'])}</b>: bo'lib to'lash jadvali olib tashlansinmi?\n"
+                                      "Qarz va to'lovlar o'zgarmaydi, oxirgi sana bitta umumiy muddat bo'lib qoladi.",
+                                      reply_markup=kb([("❌ Ha, olib tashlansin", f"px2:{p['id']}"), ("Yo'q", "noop")]))
+    if cmd == "px2":
+        st.drop_plan(uid, int(a[1]))
+        t, k = card_view(uid, int(a[1]))
+        return await edit(c, "📆 Jadval olib tashlandi.\n\n" + t, k)
+    if cmd == "ip":
+        t, k = pay_item(uid, int(a[1]))
+        return await edit(c, t, k)
+    if cmd == "iw":
+        AWAIT[uid] = ("ipay", (int(a[1]), a[2]))
+        return await c.message.answer("💵 Qancha to'landi? Summani yozing: " + ("<code>150</code>" if a[2] == "USD" else "<code>500k</code>"))
+    if cmd in ("im", "is", "ia", "iy"):
+        it = st.item(uid, int(a[1]))
+        if not it:
+            return await edit(c, "Bu to'lov topilmadi.")
+        if cmd == "im":
+            t, k = move_menu(uid, it["id"])
+            return await c.message.answer(t, reply_markup=k)
+        if cmd == "iy":
+            AWAIT[uid] = ("imove", it["id"])
+            return await edit(c, "✍️ Yangi sanani yozing: <code>25.12</code>, <code>ertaga</code>, <code>2 haftaga</code>")
+        d = date.fromisoformat(a[2]) if cmd == "is" else add_months(date.fromisoformat(it["day"]), 1)
+        st.move_item(uid, it["id"], d, following=cmd == "ia")
+        t, k = plan_view(uid, it["person_id"], "📅 Qolgan to'lovlar 1 oyga surildi." if cmd == "ia" else f"📅 To'lov {dfmt(d)} ga surildi.")
+        return await edit(c, t, k)
+    if cmd == "mr":
+        t, k = report_view(uid, a[1])
+        return await edit(c, t, k)
+    if cmd == "ex":
+        return await send_excel(c.bot, uid, int(a[1]) if len(a) > 1 else None)
     if cmd == "d":
         t, k = due_menu(uid, int(a[1]))
         return await c.message.answer(t, reply_markup=k)
@@ -680,7 +1003,7 @@ async def route(c: CallbackQuery, uid, cmd, a):
         n = st.count_ops(uid, pid)
         t = f"📜 <b>{E(p['name'])}</b> — tarix ({n} ta)\n\n" + ("\n".join(op_line(o) for o in ops) or "Yozuv yo'q")
         nav = ([("⬅️", f"h:{pid}:{page - 1}")] if page else []) + ([("➡️", f"h:{pid}:{page + 1}")] if (page + 1) * 20 < n else [])
-        return await edit(c, t, kb(nav, [("👤 Karta", f"cb:{pid}")]))
+        return await edit(c, t, kb(nav, [("👤 Karta", f"cb:{pid}"), ("📄 Excel", f"ex:{pid}")]))
     if cmd == "f":
         ph = st.photos(uid, int(a[1]))
         if ph:
@@ -759,6 +1082,50 @@ async def refresh_rate():
         log.warning("kurs olinmadi: %s", e)
 
 
+async def remind_plan(bot: Bot, uid, p, b):
+    """Bo'lib to'lash eslatmasi: 3 kun oldin, kuni, ertasi; keyin har hafta faqat eng eski to'lanmagani uchun."""
+    items = st.schedule(uid, p["id"])
+    left = [i for i in items if i["rest"]]
+    fresh = []
+    for i in left:
+        stage = due_stage(days_left(i["day"]))
+        if stage and stage != i["stage"] and (i is left[0] or stage in ("m3", "d0", "p1")):
+            fresh.append((i, stage))
+    if not fresh:
+        return
+    days = [days_left(i["day"]) for i, _ in fresh]
+    n = 0 if 0 in days else max(days)
+    head = (f"⏰ <b>To'lovga {n} kun qoldi</b>" if n > 0 else "⏰ <b>To'lov kuni — bugun</b>" if n == 0
+            else f"⚠️ <b>To'lov {-n} kun kechikdi</b>")
+    show = [i for i in left if days_left(i["day"]) <= max(n, 0)]
+    num = {}
+    for i in items:
+        num[i["id"]] = f"{sum(x['cur'] == i['cur'] and (x['day'], x['id']) <= (i['day'], i['id']) for x in items)}-to'lov"
+    lines = [head, f"👤 <b>{E(p['name'])}</b> " + ("sizga to'laydi:" if show[0]["dir"] > 0 else "— siz to'laysiz:")]
+    lines += [f"{'⚠️' if days_left(i['day']) < 0 else '📆'} {num[i['id']]}: {dfmt(i['day'])} — <b>{fmt(i['rest'], i['cur'])}</b>" for i in show[:8]]
+    lines += ["━━━━━━━━━━"] + bal_lines(E(p["name"]), b)
+    try:
+        await bot.send_message(uid, "\n".join(lines), reply_markup=kb(
+            *pay_rows(items), [("✍️ Boshqa summa", f"iw:{p['id']}:{left[0]['cur']}"), ("📅 Sanani surish", f"im:{left[0]['id']}")],
+            [("📆 Jadval", f"v:{p['id']}"), ("👤 Karta", f"c:{p['id']}")]))
+        for i, stage in fresh:
+            st.x("UPDATE plan_items SET stage=? WHERE id=?", stage, i["id"])
+    except Exception as e:
+        log.warning("to'lov eslatmasi yuborilmadi %s: %s", uid, e)
+
+
+async def run_month_report(bot: Bot, ym):
+    """Har oyning boshida o'tgan oy hisoboti — daftarida harakati yoki ochiq qarzi borlarga."""
+    for u in st.users_allowed():
+        if not month_text(st, u["id"], ym):
+            continue
+        t, k = report_view(u["id"], ym)
+        try:
+            await bot.send_message(u["id"], t, reply_markup=k)
+        except Exception as e:
+            log.warning("oylik hisobot yuborilmadi %s: %s", u["id"], e)
+
+
 async def run_reminders(bot: Bot):
     for u in st.users_allowed():
         uid = u["id"]
@@ -767,6 +1134,9 @@ async def run_reminders(bot: Bot):
                 continue
             b = st.bal(uid, p["id"])
             if not b:
+                continue
+            if st.next_pay(uid, p["id"]):
+                await remind_plan(bot, uid, p, b)
                 continue
             n = days_left(p["due"])
             stage = due_stage(n)
@@ -808,6 +1178,9 @@ async def ticker(bot: Bot):
                 st.meta("remind_day", dkey)
                 await refresh_rate()
                 await run_reminders(bot)
+                if t.day <= 3 and st.meta("report_month") != dkey[:7]:
+                    st.meta("report_month", dkey[:7])
+                    await run_month_report(bot, shift(dkey[:7], -1))
             if t.hour >= int(CFG.get("backup_hour", 3)) and st.meta("backup_day") != dkey:
                 st.meta("backup_day", dkey)
                 await run_backup(bot)
@@ -831,6 +1204,8 @@ async def main():
     await bot.set_my_commands([BotCommand(command="holat", description="Umumiy holat"),
                                BotCommand(command="odamlar", description="Odamlar ro'yxati"),
                                BotCommand(command="muddatlar", description="Muddatlar"),
+                               BotCommand(command="hisobot", description="Oylik hisobot"),
+                               BotCommand(command="excel", description="Daftar Excel faylda"),
                                BotCommand(command="bekor", description="Oxirgi yozuvni bekor qilish"),
                                BotCommand(command="yordam", description="Qanday yoziladi")])
     if CFG.get("web_port"):

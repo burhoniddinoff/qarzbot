@@ -23,6 +23,7 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 
 - Summa: `500k`, `2 mln`, `300 ming`, `100$`. So'm va dollar alohida yuritiladi.
 - Muddat: `25.12 gacha`, `ertaga`, `1 haftaga`, `2 oyga`. Yozilmasa ham bo'ladi.
+- Bo'lib to'lash: `Ali 1000$ berdim 6 oyga bo'lib`, `… har oy 25 da`, `… oyiga 200$ dan`. Jadval o'zi tuziladi.
 - Bitta xabarda bir nechta qator yozilsa, hammasi birdan kiritiladi.
 - Bot avval tushunganini ko'rsatadi, tugma bosilgandan keyingina yoziladi. Xato bo'lsa bekor qilinadi.
 - Sun'iy intellekt ishlatilmaydi, matn oddiy qoidalar bilan ajratiladi.
@@ -31,7 +32,16 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [Texnik hujjat (dasturchi
 |---|---|
 | `/holat` | jami: kim sizga, siz kimga |
 | `/odamlar` | odamlar ro'yxati |
+| `/muddatlar` | yaqin muddatlar va 30 kun ichida kutilayotgan pul |
+| `/hisobot` | oylik hisobot (har oyning 1-kuni o'zi ham keladi) |
+| `/excel` | butun daftar Excel faylda |
 | `/yordam` | qanday yoziladi |
+
+## Bo'lib to'lash
+
+Qarz oylarga (yoki haftalarga) teng bo'linadi, farqi oxirgi to'lovga qo'shiladi. Har to'lovdan 3 kun oldin, kuni va ertasiga
+eslatma keladi, unda «To'ladi» tugmasi bor. Qaytgan pul eng yaqin sanadagi to'lovdan boshlab yopib boradi. Kam yoki ko'p
+to'lansa ham jadval o'zi to'g'rilanadi. Sanani surish, qoldiqni qayta bo'lish va jadvalni olib tashlash mumkin.
 
 ## Daftar (Mini App)
 

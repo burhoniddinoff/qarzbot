@@ -98,6 +98,47 @@ input{font:inherit;color:var(--text)}
 .ot{font-weight:600;font-size:14.5px}
 .on2{font-size:12.5px;color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .oa{font-weight:700;white-space:nowrap;grid-row:span 2}
+/* bo'lib to'lash */
+.chip.pay{background:rgba(29,91,211,.1);color:var(--text)}
+.plan{padding:14px 14px 14px}
+.plh{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.plh b{display:block;font-size:15px}
+.plh small{color:var(--hint);font-size:12.5px;font-variant-numeric:tabular-nums}
+.plh button{color:var(--link);font-weight:600;font-size:13.5px;padding:2px 0 6px 8px;white-space:nowrap}
+.segs{display:flex;gap:3px;margin:10px 0 6px}
+.segs i{flex:1;height:7px;border-radius:3px;background:var(--sep);overflow:hidden;display:block}
+.segs i.late{background:rgba(207,58,48,.35)}
+.segs u{display:block;height:100%;background:var(--ok)}
+.pi{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;text-align:left;padding:8px 0;border-bottom:1px solid var(--sep)}
+.pno{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;background:var(--sec);color:var(--hint)}
+.pd{font-weight:600;font-size:14.5px;font-variant-numeric:tabular-nums}
+.pd small{display:block;font-weight:400;font-size:12.5px;color:var(--hint)}
+.pa{font-weight:700;white-space:nowrap}
+.pi.ok .pno{background:rgba(31,157,99,.15);color:var(--ok)}
+.pi.ok .pd,.pi.ok .pa{color:var(--hint)}
+.pi.nx .pno{background:var(--btn);color:var(--btn-t)}
+.pi.late .pno{background:var(--qarz);color:#fff}
+.pi.late .pd small{color:var(--qarz)}
+.pmore{display:block;width:100%;padding:10px 0 2px;color:var(--link);font-size:14px;font-weight:600}
+.paybtn{display:block;width:100%;margin-top:12px;padding:12px;border-radius:12px;background:var(--btn);color:var(--btn-t);font-weight:700}
+.paybtn small{display:block;font-weight:400;font-size:12.5px;opacity:.85}
+.paybtn[disabled]{opacity:.5}
+.pp{background:var(--section);border-radius:14px;padding:12px;box-shadow:var(--shadow)}
+.pp .chips button{background:var(--sec)}
+.chips.pn{align-items:center}
+.chips .nin{width:104px;height:34px;border-radius:999px;font-size:16px;padding:0 12px}
+.pfirst{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14.5px}
+.pfirst .in{width:auto;flex:0 1 180px;height:42px}
+.pprev{margin-top:10px;font-size:14.5px;min-height:42px;font-variant-numeric:tabular-nums}
+.pprev .h,.ph{color:var(--hint);font-size:13.5px}
+.ph{margin:-6px 0 10px}
+.planlink{display:block;width:100%;margin-top:10px;padding:11px;border-radius:12px;background:var(--sec);color:var(--link);font-weight:600}
+.chk{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14.5px}
+.chk input{width:20px;height:20px;accent-color:var(--btn)}
+.xl{display:flex;align-items:center;gap:12px;width:100%;padding:12px 14px;text-align:left}
+.xl b{font-size:22px;font-weight:400}
+.xl span{font-weight:600}
+.xl small{display:block;font-weight:400;font-size:12.5px;color:var(--hint)}
 /* forma */
 .form{padding:4px 16px 16px}
 .fl{display:block;font-size:13px;color:var(--hint);margin:16px 4px 6px}

@@ -4,13 +4,14 @@ Qoldiq (bir odam, bir valyuta) = berdim - qaytardi - oldim + qaytardim
   > 0 -> u sizga qarz (haqingiz),  < 0 -> siz unga qarzsiz.
 Har jadvalda user_id bor: keyin boshqalar ham o'z daftarini yuritadi.
 """
+import calendar
 import difflib
 import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
-from parse import name_guess, parse, strip_suffix
+from parse import add_months, name_guess, parse, strip_suffix
 
 TZ = timezone(timedelta(hours=5))          # Toshkent, yozgi vaqt yo'q
 CURS = ("UZS", "USD")
@@ -34,6 +35,13 @@ CREATE TABLE IF NOT EXISTS ops(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
   kind TEXT NOT NULL, amount INTEGER NOT NULL, cur TEXT NOT NULL, day TEXT NOT NULL, due TEXT, note TEXT,
   photo TEXT, src TEXT, grp TEXT, new_person INTEGER DEFAULT 0, created TEXT, deleted TEXT, confirmed TEXT);
 CREATE INDEX IF NOT EXISTS ops_up ON ops(user_id, person_id);
+CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, person_id INTEGER NOT NULL,
+  cur TEXT NOT NULL, dir INTEGER NOT NULL, total INTEGER NOT NULL, per INTEGER, op_id INTEGER, after_op INTEGER NOT NULL,
+  prev_due TEXT, created TEXT, deleted TEXT);
+CREATE TABLE IF NOT EXISTS plan_items(id INTEGER PRIMARY KEY, plan_id INTEGER NOT NULL, day TEXT NOT NULL,
+  amount INTEGER NOT NULL, stage TEXT);
+CREATE INDEX IF NOT EXISTS plans_up ON plans(user_id, person_id);
+CREATE INDEX IF NOT EXISTS plan_items_p ON plan_items(plan_id);
 CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, ts TEXT, user_id INTEGER, action TEXT, ref INTEGER, data TEXT);
 CREATE TABLE IF NOT EXISTS rates(day TEXT, cur TEXT, rate REAL, PRIMARY KEY(day, cur));
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
@@ -104,6 +112,77 @@ def due_stage(days: int):
     return f"p{7 * (-days // 7)}"
 
 
+# ---------- bo'lib to'lash: sanalar va summalar
+MAX_N = 60
+
+
+def _on_day(d: date, dom: int) -> date:
+    return d.replace(day=min(dom, calendar.monthrange(d.year, d.month)[1]))
+
+
+def split_amount(total: int, n: int, cur: str, per=None):
+    """Jami summani n ta to'lovga bo'ladi: hammasi teng va yaxlit (butun dollar / ming so'm), farqi oxirgisida."""
+    if per and per < total:
+        if per * (n - 1) >= total:
+            n = -(-total // per)
+        return [per] * (n - 1) + [total - per * (n - 1)]
+    for step in ((100 if cur == "USD" else 1000), 1):
+        lo = total // (n * step) * step
+        opts = [(abs(total - e * n), -e) for e in (lo, lo + step) if 0 < e * (n - 1) < total]     # oxirgisi eng yaqini
+        if opts and min(opts)[0] * 2 <= -min(opts)[1]:
+            each = -min(opts)[1]
+            return [each] * (n - 1) + [total - each * (n - 1)]
+    base, extra = divmod(total, n)
+    return [base + (i < extra) for i in range(n)]
+
+
+def per_minor(spec, cur):
+    """Shartdagi har safargi summa — qarz valyutasida (boshqa valyutada yozilgan bo'lsa hisobga olinmaydi)."""
+    per = spec.get("per")
+    if not per or (spec.get("per_cur") and spec["per_cur"] != cur):
+        return None
+    if spec.get("per_unsure") and cur == "UZS":
+        per = per * 1000                         # "oyiga 500 dan" — 500 ming
+    return to_minor(Decimal(per), cur)
+
+
+def build_plan(total: int, cur: str, spec: dict, opday: date):
+    """Shart (parse.find_plan) -> [(sana, summa), ...]; ma'lumot yetmasa None.
+    Sanalar: birinchisi berilsa undan, oxirgisi berilsa orqaga sanab, oyning kuni berilsa eng yaqin shu kundan,
+    bo'lmasa qarz sanasidan bir oy (hafta) keyin."""
+    week = spec.get("unit") == "hafta"
+    first, last, dom, n = spec.get("first"), spec.get("last"), spec.get("day"), spec.get("n")
+    per = per_minor(spec, cur)
+    if per and per >= total:
+        per = None
+
+    def step(d, i, day=None):
+        return d + timedelta(weeks=i) if week else _on_day(add_months(d.replace(day=1), i), day or d.day)
+    if not n and per:
+        n = -(-total // per)
+    if not n and last:
+        n = 1
+        while n < MAX_N and step(last, -n) > opday:
+            n += 1
+    if not n or not 2 <= n <= MAX_N or total < n:
+        return None
+    amounts = split_amount(total, n, cur, per)
+    n = len(amounts)
+    if last and not first:
+        first, dom = (step(last, -(n - 1)), last.day) if step(last, -(n - 1)) > opday else (last, last.day)
+    elif first:
+        dom = first.day
+    elif dom and not week:
+        first = _on_day(opday, dom)
+        if (first - opday).days < 10:            # bugun-erta berilgan pulning birinchi to'lovi — kelasi oy
+            first = step(opday, 1, dom)
+        if (first - opday).days < 10:
+            first = step(first, 1, dom)
+    else:
+        first, dom = step(opday, 1), opday.day
+    return [(step(first, i, dom), a) for i, a in enumerate(amounts)]
+
+
 KIND = {"lend": "⬆️ Siz berdingiz", "borrow": "⬇️ Siz oldingiz", "repaid": "↩️ {n} qaytardi",
         "i_repaid": "↪️ Siz qaytardingiz"}
 
@@ -123,6 +202,13 @@ def decide(action, sign, hint, bal: int):
     if action in ("i_took", "they_gave") or (action is None and (sign == "-" or (sign is None and hint == "from"))):
         return "repaid" if bal > 0 and sign != "-" else "borrow"
     return None
+
+
+def plan_sign(e):
+    """Bo'lib to'lash yozilgan bo'lsa bu yangi qarz (eski qarzni qaytarish emas) — belgi shuni bildiradi."""
+    if e.plan and not e.sign:
+        return {"i_gave": "+", "they_took": "+", "i_took": "-", "they_gave": "-"}.get(e.action)
+    return e.sign
 
 
 def bal_lines(name, b: dict):
@@ -146,6 +232,8 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        if "plan_due" not in [r["name"] for r in self.q("PRAGMA table_info(people)")]:
+            self.x("ALTER TABLE people ADD COLUMN plan_due INTEGER DEFAULT 0")   # 1 = muddatni jadval qo'ygan
 
     def q(self, sql, *a):
         return self.db.execute(sql, a).fetchall()
@@ -221,7 +309,9 @@ class Store:
                      due.isoformat() if due else None, note, photo, src, grp, new_person,
                      now().isoformat(timespec="seconds"))
         self.log(uid, "op_add", oid, [pid, kind, minor, cur, src])
-        if due:
+        if due and kind in ("lend", "borrow") and self.next_pay(uid, pid):
+            self.add_plan(uid, pid, cur, SIGN[kind], [(due, minor)], op_id=oid)   # jadval bor — muddat ham unga qo'shiladi
+        elif due:
             self.set_due(uid, pid, due)
         self._auto_due(uid, pid)
         return oid
@@ -238,7 +328,8 @@ class Store:
         live = self.one("SELECT COUNT(*) c FROM ops WHERE person_id=? AND deleted IS NULL", o["person_id"])["c"]
         if self.one("SELECT 1 FROM ops WHERE person_id=? AND new_person=1", o["person_id"]):
             self.delete_person(uid, o["person_id"], restore=live > 0)
-        self._auto_due(uid, o["person_id"])
+        pl = None if redo else self.one("SELECT prev_due FROM plans WHERE op_id=? AND deleted IS NULL ORDER BY id LIMIT 1", oid)
+        self._auto_due(uid, o["person_id"], prev=pl and pl["prev_due"])
         return o
 
     def undo_grp(self, uid, grp, redo=False):
@@ -256,6 +347,8 @@ class Store:
         sets = ", ".join(f"{k}=?" for k in f)
         self.x(f"UPDATE ops SET {sets} WHERE id=? AND user_id=?", *f.values(), oid, uid)
         self.log(uid, "op_edit", oid, {"old": old, "new": f})
+        if {"amount", "cur", "kind"} & set(f):
+            self._resplit(uid, oid)
         self._auto_due(uid, o["person_id"])
         return self.op(uid, oid)
 
@@ -316,11 +409,163 @@ class Store:
                 out.setdefault(r["person_id"], {})[r["cur"]] = r["s"]
         return out
 
-    def _auto_due(self, uid, pid):
-        """Qarz to'liq yopilsa muddat ham olib tashlanadi."""
+    def _auto_due(self, uid, pid, prev=None):
+        """Jadval bo'lsa muddat = keyingi to'lov sanasi; jadval tugasa yoki qarz yopilsa muddat olib tashlanadi.
+        prev — bekor qilingan jadvaldan oldingi muddat (qaytarib qo'yiladi)."""
         p = self.person(uid, pid)
-        if p and p["due"] and not self.bal(uid, pid):
-            self.x("UPDATE people SET due=NULL, due_stage=NULL WHERE id=?", pid)
+        if not p:
+            return
+        nx = self.next_pay(uid, pid)
+        if nx:
+            if p["due"] != nx["day"] or not p["plan_due"]:
+                self.x("UPDATE people SET due=?, due_stage=NULL, plan_due=1 WHERE id=?", nx["day"], pid)
+            return
+        due = p["due"]
+        if p["plan_due"]:
+            due = prev
+        if not self.bal(uid, pid):
+            due = None
+        if due != p["due"] or p["plan_due"]:
+            self.x("UPDATE people SET due=?, due_stage=NULL, plan_due=0 WHERE id=?", due, pid)
+
+    # ---------- bo'lib to'lash jadvali
+    def add_plan(self, uid, pid, cur, sign, items, op_id=None, per=None):
+        """items: [(sana, summa)]. sign: +1 u sizga to'laydi, -1 siz to'laysiz."""
+        after = op_id or self.one("SELECT COALESCE(MAX(id),0) m FROM ops WHERE person_id=?", pid)["m"]
+        p = self.person(uid, pid)
+        plid = self.x("INSERT INTO plans(user_id,person_id,cur,dir,total,per,op_id,after_op,prev_due,created) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?)", uid, pid, cur, sign, sum(a for _, a in items), per, op_id, after,
+                      None if p["plan_due"] else p["due"], now().isoformat(timespec="seconds"))
+        for d, a in items:
+            self.x("INSERT INTO plan_items(plan_id,day,amount) VALUES(?,?,?)", plid, d.isoformat(), a)
+        self.log(uid, "plan_add", plid, [pid, cur, sign, [(d.isoformat(), a) for d, a in items]])
+        self._auto_due(uid, pid)
+        return plid
+
+    def make_plan(self, uid, pid, cur, spec, opday=None):
+        """Hozirgi qoldiqni bo'lib to'lashga o'tkazadi (eski jadval o'rniga). -> to'lovlar yoki None."""
+        v = self.bal(uid, pid).get(cur, 0)
+        items = build_plan(abs(v), cur, spec, opday or today()) if v else None
+        if not items:
+            return None
+        self.drop_plan(uid, pid, cur, keep_due=False)
+        sign = 1 if v > 0 else -1
+        ops = self.q("SELECT id, kind, amount FROM ops WHERE person_id=? AND cur=? AND deleted IS NULL", pid, cur)
+        same = ops[0]["id"] if len(ops) == 1 and ops[0]["amount"] == abs(v) else None
+        self.add_plan(uid, pid, cur, sign, items, op_id=same, per=per_minor(spec, cur))
+        return items
+
+    def drop_plan(self, uid, pid, cur=None, keep_due=True):
+        """Jadvalni bekor qiladi; oxirgi to'lov sanasi bitta umumiy muddat bo'lib qoladi."""
+        left = [i for i in self.schedule(uid, pid) if i["rest"] and (cur is None or i["cur"] == cur)]
+        ids = [r["id"] for r in self._plans(uid, pid) if cur is None or r["cur"] == cur]
+        for i in ids:
+            self.x("UPDATE plans SET deleted=? WHERE id=?", now().isoformat(timespec="seconds"), i)
+            self.log(uid, "plan_drop", i)
+        if ids:
+            self._auto_due(uid, pid)
+            if keep_due and left and not self.next_pay(uid, pid):
+                self.set_due(uid, pid, date.fromisoformat(left[-1]["day"]))
+        return len(ids)
+
+    def _plans(self, uid, pid):
+        return self.q("SELECT p.* FROM plans p LEFT JOIN ops o ON o.id=p.op_id WHERE p.user_id=? AND p.person_id=? "
+                      "AND p.deleted IS NULL AND (p.op_id IS NULL OR o.deleted IS NULL) ORDER BY p.after_op, p.id", uid, pid)
+
+    def _resplit(self, uid, oid):
+        """Jadvalli qarz yozuvi tahrirlansa — to'lovlar yangi summaga qayta bo'linadi, sanalar o'zgarmaydi."""
+        o = self.op(uid, oid)
+        for pl in self.q("SELECT * FROM plans WHERE op_id=? AND deleted IS NULL", oid):
+            its = self.q("SELECT * FROM plan_items WHERE plan_id=? ORDER BY day, id", pl["id"])
+            if o["kind"] not in ("lend", "borrow") or o["amount"] < len(its):
+                self.x("UPDATE plans SET deleted=? WHERE id=?", now().isoformat(timespec="seconds"), pl["id"])
+                continue
+            per = pl["per"] if o["cur"] == pl["cur"] else None
+            parts = split_amount(o["amount"], len(its), o["cur"], per)
+            while len(parts) < len(its):
+                parts = split_amount(o["amount"], len(its), o["cur"])
+            for it, a in zip(its, parts):
+                self.x("UPDATE plan_items SET amount=? WHERE id=?", a, it["id"])
+            self.x("UPDATE plans SET cur=?, dir=?, total=?, per=? WHERE id=?", o["cur"], SIGN[o["kind"]], o["amount"], per, pl["id"])
+
+    def schedule(self, uid, pid):
+        """To'lovlar holati: [{id, plan_id, day, amount, paid, rest, cur, dir, stage}], sana bo'yicha.
+        To'langani saqlanmaydi, yozuvlardan hisoblanadi: jadvaldan keyingi har qaytarish eng yaqin sanadan yopib boradi,
+        jadval qoldig'i esa umumiy qoldiqdan oshmaydi. Shu sabab bekor qilish/tahrirlashda o'zi to'g'rilanadi."""
+        plans = self._plans(uid, pid)
+        if not plans:
+            return []
+        out = []
+        ops = self.q("SELECT id, kind, amount, cur FROM ops WHERE user_id=? AND person_id=? AND deleted IS NULL ORDER BY id", uid, pid)
+        for cur in {p["cur"] for p in plans}:
+            ev = [(o["id"], 0, o) for o in ops if o["cur"] == cur] + [(p["after_op"], 1, p) for p in plans if p["cur"] == cur]
+            items, bal = [], 0
+
+            def pay(sign, amount):
+                for it in sorted((i for i in items if i["dir"] == sign), key=lambda i: (i["day"], i["id"])):
+                    a = min(amount, it["amount"] - it["paid"])
+                    it["paid"] += a
+                    amount -= a
+            for _, is_plan, e in sorted(ev, key=lambda x: (x[0], x[1], x[2]["id"])):
+                if is_plan:
+                    items += [dict(id=r["id"], plan_id=e["id"], day=r["day"], amount=r["amount"], paid=0, cur=cur,
+                                   dir=e["dir"], stage=r["stage"]) for r in
+                              self.q("SELECT * FROM plan_items WHERE plan_id=?", e["id"])]
+                else:
+                    bal += SIGN[e["kind"]] * e["amount"]
+                    pay(-SIGN[e["kind"]], e["amount"])
+                for sign in (1, -1):
+                    over = sum(i["amount"] - i["paid"] for i in items if i["dir"] == sign) - max(0, sign * bal)
+                    if over > 0:
+                        pay(sign, over)
+            out += items
+        for it in out:
+            it["rest"] = it["amount"] - it["paid"]
+        return sorted(out, key=lambda i: (i["day"], i["id"]))
+
+    def next_pay(self, uid, pid):
+        return next((i for i in self.schedule(uid, pid) if i["rest"]), None)
+
+    def item(self, uid, iid):
+        """To'lov qatori va uning odami (faqat shu foydalanuvchiniki)."""
+        return self.one("SELECT i.*, p.person_id, p.cur, p.dir FROM plan_items i JOIN plans p ON p.id=i.plan_id "
+                        "WHERE i.id=? AND p.user_id=?", iid, uid)
+
+    def move_item(self, uid, iid, day, following=False):
+        """To'lov sanasini suradi; following — keyingi to'lanmaganlari ham suriladi, oylik bo'lsa har oy bir xil kunda qoladi."""
+        it = self.item(uid, iid)
+        old = date.fromisoformat(it["day"])
+        todo = [(iid, day)]
+        if following:
+            def gap(a, b):
+                return (b.year - a.year) * 12 + b.month - a.month
+            months = gap(old, day) if day.day == old.day else 0
+            was, new = old, day                                          # tayanch: eski va yangi sanasi
+            for i in self.schedule(uid, it["person_id"]):
+                if i["rest"] and i["id"] != iid and i["day"] >= it["day"] and (i["cur"], i["dir"]) == (it["cur"], it["dir"]):
+                    d = date.fromisoformat(i["day"])
+                    if d > was and add_months(was, gap(was, d)) == d:
+                        todo.append((i["id"], add_months(new, gap(was, d))))
+                    else:
+                        was, new = d, add_months(d, months) if months else d + (day - old)
+                        todo.append((i["id"], new))
+        for i, d in todo:
+            self.x("UPDATE plan_items SET day=?, stage=NULL WHERE id=?", d.isoformat(), i)
+        self.log(uid, "plan_move", iid, [it["day"], day, following])
+        self._auto_due(uid, it["person_id"])
+
+    def expected(self, uid, a: date, b: date):
+        """[a, b] oralig'ida kutilayotgan to'lovlar (jadval qatorlari va oddiy muddatlar):
+        [{day, pid, name, cur, amount(+ sizga / - sizdan)}]"""
+        out, allb = [], self.all_bal(uid)
+        lo, hi = a.isoformat(), b.isoformat()
+        for p in self.people(uid):
+            sched = [i for i in self.schedule(uid, p["id"]) if i["rest"]]
+            rows = [(i["day"], i["cur"], i["dir"] * i["rest"]) for i in sched]
+            if not sched and p["due"]:
+                rows = [(p["due"], c, v) for c, v in allb.get(p["id"], {}).items()]
+            out += [dict(day=d, pid=p["id"], name=p["name"], cur=c, amount=v) for d, c, v in rows if lo <= d <= hi]
+        return sorted(out, key=lambda r: (r["day"], r["name"].lower()))
 
     # ---------- kurs
     def rate(self, cur="USD"):
@@ -438,11 +683,14 @@ def plan_batch(st: Store, uid, text, base_person=None):
                 it["have"], it["want"] = have, want
             it["ok"] = cur_p is not None
             continue
-        kind = decide(e.action, e.sign, m.get("hint"), run.get(key, 0))
+        kind = decide(e.action, plan_sign(e), m.get("hint"), run.get(key, 0))
         if not kind:
             it["why"] = "kim kimga bergani noaniq (berdim / oldim / qaytardi ...)"
             continue
         it["kind"] = kind
+        if e.plan and kind in ("lend", "borrow"):
+            it["plan"] = build_plan(it["minor"], it["cur"], e.plan, it["day"])
+            it["per"] = per_minor(e.plan, it["cur"])
         if key:
             run[key] += SIGN[kind] * it["minor"]
         it["ok"] = cur_p is not None
@@ -467,7 +715,9 @@ def commit_batch(st: Store, uid, items, grp):
             if it.get("due"):
                 st.set_due(uid, pid, it["due"])
             continue
-        st.add_op(uid, pid, it["kind"], it["minor"], it["cur"], it["day"], it.get("due"), it.get("note"),
-                  src=it["line"], grp=grp, new_person=fresh)
+        oid = st.add_op(uid, pid, it["kind"], it["minor"], it["cur"], it["day"], it.get("due"), it.get("note"),
+                        src=it["line"], grp=grp, new_person=fresh)
+        if it.get("plan"):
+            st.add_plan(uid, pid, it["cur"], SIGN[it["kind"]], it["plan"], op_id=oid, per=it.get("per"))
         n += 1
     return n, made

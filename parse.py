@@ -171,6 +171,84 @@ def _num(raw: str, has_unit: bool) -> Decimal:
     return Decimal(raw.replace(" ", "").replace(",", "."))
 
 
+# ---------- bo'lib to'lash: "6 oyga bo'lib", "har oy 25 da", "oyiga 200$ dan"
+_AMT = R_AMT.pattern[len(r"(?<![\w.,])"):]
+TOLA = r"to'?la(?:sh|y)[a-z']*"
+R_PTRIG = re.compile(W + r"(?:bo'?li[bp](?:[\s-]+bo'?li[bp])?|qismlab|qismma[\s-]*qism|ras+rochka[a-z']*|"
+                     r"muddatli\s+to'?lov[a-z']*|oyma[\s-]*oy)" + E + r"(?!\s+(?:qol|tur|ket|chiq))")
+R_PHAR = re.compile(W + r"(?:har\s+(?:oy|hafta)[a-z']*|oyma[\s-]*oy|" + TOLA + r"|qismlab|ras+rochka[a-z']*)" + E)
+R_PHAROY = re.compile(W + r"(?:har\s+(?:oy|hafta)[a-z']*|oyiga|haftasiga)" + E)
+R_PN = re.compile(W + r"(\d{1,2}(?:\.5)?)\s*-?\s*(?:ta\s+)?(oy|hafta|yil|marta|qism|bo'?lak|to'?lov)[a-z']*"
+                  r"(?:\s+(?:ichida|davomida))?" + E)
+R_PDAY = re.compile(W + r"(?:har\s+)?oy(?:ning|ni|da)?\s+(\d{1,2})(?![\d.,])" + UNIT_AHEAD + r"(?!\s*-?\s*dan)"
+                    r"\s*(?:-?\s*(?:sana[a-z']*|chislo[a-z']*|chi(?:si)?(?:da|ga)?|si(?:da|ga)?|da|ga|kun[a-z']*))?" + E)
+R_PDAY2 = re.compile(W + r"(\d{1,2})\s*-?\s*(?:sana[a-z']*|chislo[a-z']*)" + E)
+R_PPER = re.compile(W + r"(?:har\s+(?:oy|hafta)(?:da|siga|iga)?|oyiga|oyida|haftasiga)\s+" + _AMT + r"(?:\s*-?\s*dan)?" + E)
+R_PPER2 = re.compile(r"(?<![\w.,])" + _AMT + r"\s*-?\s*dan" + E)
+R_PFILL = re.compile(W + r"(?:har\s+(?:oy|hafta)[a-z']*|oyiga|oyida|haftasiga|" + TOLA + r"|shart[a-z']*(?:\s+bilan)?|teng|"
+                     r"birinchi(?:si)?|boshla[a-z']*|oxirgi(?:si)?|sana[a-z']*|to'?lov[a-z']*|muddat[a-z']*|"
+                     r"shu\s+(?:kun|sana)[a-z']*|oy|oylik|dan)" + E)
+
+
+def _amt_val(m):
+    """R_AMT mosligidan (summa, valyuta yoki None, birlik)."""
+    unit = (m.group("unit") or "").lower()
+    val = _num(m.group("num"), bool(unit)) * UNIT.get(unit, 1)
+    c = ((m.group("cur") or "") + (m.group("pre") or "")).lower()
+    return val, (("USD" if "$" in c or c.startswith(("dol", "usd", "y", "u.", "ue")) else "UZS") if c else None), unit
+
+
+def find_plan(s: str, force=False):
+    """Bo'lib to'lash shartini topib olib tashlaydi. Qaytaradi: (qolgan matn, shart yoki None).
+    shart: n (nechta), unit (oy|hafta), day (oyning kuni), per/per_cur (har safargi summa), start (sana = birinchi to'lov)."""
+    trig = R_PTRIG.search(s)
+    if not (trig or force or R_PHAROY.search(s)):
+        return s, None
+    s = re.sub(r"(ming|mln|million|so'm)dan" + E, r"\1 dan", s)
+    trig = R_PTRIG.search(s)
+    sp = {"n": None, "unit": "oy", "day": None, "per": None, "per_cur": None, "first": None, "last": None,
+          "start": bool(re.search(W + r"(?:birinchi|boshla)", s))}
+    spans = [trig.span()] if trig else []
+
+    def free(m):
+        return all(m.end() <= a or m.start() >= b for a, b in spans)
+
+    for rx in (R_PDAY, R_PDAY2):
+        m = rx.search(s)
+        if m and free(m) and 1 <= int(m.group(1)) <= 31 and not sp["day"]:
+            sp["day"] = int(m.group(1))
+            spans.append(m.span())
+    if force or len([m for m in R_AMT.finditer(s) if m.group("unit") or m.group("cur") or m.group("pre")
+                     or _num(m.group("num"), False) >= 32]) >= 2:         # yagona summa — bu qarzning o'zi
+        for m in (*R_PPER.finditer(s), *R_PPER2.finditer(s)):
+            val, cur, u = _amt_val(m)
+            if not free(m) or val <= 0 or (not u and not cur and re.fullmatch(r"\d{1,2}\.\d{1,2}", m.group("num"))):
+                continue                                               # "25.01 dan" — sana
+            sp.update(per=val, per_cur=cur, per_unsure=not u and cur is None and val < 1000)
+            if "hafta" in m.group(0):
+                sp["unit"] = "hafta"
+            spans.append(m.span())
+            break
+    for m in R_PN.finditer(s):
+        n = round(float(m.group(1)) * (12 if m.group(2) == "yil" else 1))
+        if free(m) and n >= 1:
+            sp["n"] = n
+            if m.group(2) == "hafta":
+                sp["unit"] = "hafta"
+            spans.append(m.span())
+            break
+    if force and not sp["n"] and not sp["per"]:                         # "200$" — har safargi summa
+        m = next((m for m in R_AMT.finditer(s) if free(m) and (m.group("unit") or m.group("cur") or m.group("pre"))), None)
+        if m:
+            sp["per"], sp["per_cur"], _ = _amt_val(m)
+            spans.append(m.span())
+    if not (sp["n"] or sp["per"] or sp["day"] or (trig and R_PHAR.search(s)) or force):
+        return s, None
+    for a, b in sorted(spans, reverse=True):
+        s = s[:a] + " " + s[b:]
+    return R_PFILL.sub(" ", s), sp
+
+
 # ---------- fe'llar (tartib muhim: uzunrog'i oldin)
 VERBS = [
     ("i_returned", r"qaytarib\s+berdim|qaytardim|to'lab\s+berdim|to'ladim|uzdim"),
@@ -211,6 +289,7 @@ class Entry:
     sign: str | None = None                      # '+' | '-'
     due: date | None = None
     opdate: date | None = None
+    plan: dict | None = None                     # bo'lib to'lash sharti (find_plan); sanalari core.build_plan da
 
 
 def parse(text: str, today: date) -> Entry:
@@ -221,18 +300,18 @@ def parse(text: str, today: date) -> Entry:
     low = s.lower()
     low = _NUMRUN.sub(_numrun, low)
     # asl harflarni saqlash uchun: low ustida ishlaymiz, ism uchun keyin asl so'zlarni qaytaramiz
+    low, e.plan = find_plan(low)
     low, e.due, e.opdate = find_dates(low, today)
+    if e.plan and e.due:                     # "25.06 gacha" — oxirgi to'lov, "25.01 dan boshlab" — birinchisi
+        e.plan["first" if e.plan["start"] else "last"], e.due = e.due, None
     best = None
     for m in R_AMT.finditer(low):
-        unit = (m.group("unit") or "").lower()
         try:
-            val = _num(m.group("num"), bool(unit)) * UNIT.get(unit, 1)
+            val, cur, unit = _amt_val(m)
         except InvalidOperation:
             continue
         if val <= 0:
             continue
-        c = ((m.group("cur") or "") + (m.group("pre") or "")).lower()
-        cur = ("USD" if "$" in c or c.startswith(("dol", "usd", "y", "u.", "ue")) else "UZS") if c else None
         score = (2 if (unit or cur) else 0, val)
         if best is None or score > best[0]:
             best = (score, m, val, cur, unit)
@@ -275,3 +354,15 @@ def parse_due_only(text: str, today: date):
     s = norm(text).strip().lower()
     _, due, opdate = find_dates(s + " gacha" if re.fullmatch(r"\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?", s) else s, today)
     return due or opdate
+
+
+def parse_plan_only(text: str, today: date):
+    """Faqat bo'lish sharti yozilganda: "6", "6 oy", "10 oyga har oy 5 da", "oyiga 200$ dan"."""
+    s = _NUMRUN.sub(_numrun, norm(text).strip().lower()).strip()
+    if re.fullmatch(r"\d{1,2}", s):
+        s += " oy"
+    s, sp = find_plan(s, force=True)
+    _, due, _ = find_dates("x " + s, today)
+    if due:
+        sp["first" if sp["start"] else "last"] = due
+    return sp if (sp["n"] or sp["per"] or due) else None

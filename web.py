@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 
 from aiohttp import web
 
-from core import CURS, SIGN, Store, days_left, decide, now, to_minor, today
+from core import CURS, SIGN, Store, build_plan, days_left, decide, now, per_minor, plan_sign, to_minor, today
 from parse import parse
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -71,10 +71,12 @@ def person_json(st, uid, p, b=None, ks=None):
     ks = ks if ks is not None else st.kind_sums(uid).get(p["id"], {})
     main = max(b, key=lambda c: abs(b[c]) * (12000 if c == "USD" else 100)) if b else None
     prog, back, base = progress(ks.get(main, {}), b.get(main, 0)) if main else (1.0, 0, 0)
+    nx = st.next_pay(uid, p["id"]) if b else None
     last = st.one("SELECT MAX(day) d, COUNT(*) n FROM ops WHERE person_id=? AND deleted IS NULL", p["id"])
     return {"id": p["id"], "name": p["name"], "bal": b, "due": p["due"],
             "days": days_left(p["due"]) if p["due"] else None, "main": main, "prog": round(prog, 4),
-            "back": back, "base": base, "last": last["d"], "n": last["n"]}
+            "back": back, "base": base, "last": last["d"], "n": last["n"],
+            "next": {"day": nx["day"], "rest": nx["rest"], "cur": nx["cur"], "dir": nx["dir"]} if nx else None}
 
 
 async def home(request):
@@ -100,7 +102,10 @@ async def person(request):
     if not p or p["deleted"]:
         return jerr("Topilmadi", 404)
     ops = st.ops_of(uid, pid, 1000)
-    return web.json_response({"p": person_json(st, uid, p), "ops": [op_json(o) for o in ops]})
+    sched = [{k: i[k] for k in ("id", "day", "amount", "paid", "rest", "cur", "dir")} | {"days": days_left(i["day"])}
+             for i in st.schedule(uid, pid)]
+    return web.json_response({"p": person_json(st, uid, p), "ops": [op_json(o) for o in ops],
+                              "sched": sched if any(i["rest"] for i in sched) else []})
 
 
 def _amount(v, cur):
@@ -118,6 +123,81 @@ def _day(v, default=None):
         return date.fromisoformat(v)
     except ValueError:
         return False
+
+
+def _spec(j):
+    """Mini App yuborgan bo'lish sharti: {n, first?, per?}. Xato bo'lsa None."""
+    try:
+        n = int(j.get("n") or 0) or None
+    except (TypeError, ValueError):
+        return None
+    first = _day(j.get("first"))
+    per = None
+    if j.get("per"):
+        try:
+            per = Decimal(str(j["per"]).replace(" ", "").replace(",", "."))
+        except InvalidOperation:
+            return None
+    if first is False or (n is None and not per):
+        return None
+    return {"n": n, "first": first, "per": per}
+
+
+async def plan_preview(request):
+    """Saqlashdan oldin jadvalni ko'rsatish: {amount, cur, plan:{n, first}, day}."""
+    j = await request.json()
+    cur = j.get("cur") if j.get("cur") in CURS else "UZS"
+    minor, spec = _amount(j.get("amount"), cur), _spec(j.get("plan") or {})
+    items = build_plan(minor, cur, spec, _day(j.get("day"), today()) or today()) if minor and spec else None
+    return web.json_response({"items": [{"day": d.isoformat(), "amount": a} for d, a in items or []]})
+
+
+async def person_plan(request):
+    """Odamning hozirgi qoldig'ini bo'lib to'lashga o'tkazish yoki jadvalni olib tashlash ({off: true})."""
+    st: Store = request.app["st"]
+    uid, pid = request["uid"], int(request.match_info["pid"])
+    p = st.person(uid, pid)
+    if not p or p["deleted"]:
+        return jerr("Topilmadi", 404)
+    j = await request.json()
+    if j.get("off"):
+        st.drop_plan(uid, pid)
+        return web.json_response({"ok": True})
+    cur, spec = j.get("cur"), _spec(j)
+    if cur not in CURS or not spec:
+        return jerr("Necha oyga bo'lishni tanlang")
+    if not st.make_plan(uid, pid, cur, spec):
+        return jerr("Bunday bo'lib bo'lmadi: 2 dan 60 tagacha to'lov bo'lsin")
+    return web.json_response({"ok": True})
+
+
+async def move_item(request):
+    st: Store = request.app["st"]
+    uid, iid = request["uid"], int(request.match_info["iid"])
+    if not st.item(uid, iid):
+        return jerr("Topilmadi", 404)
+    j = await request.json()
+    d = _day(j.get("day"))
+    if not d:
+        return jerr("Sana noto'g'ri")
+    st.move_item(uid, iid, d, following=bool(j.get("all")))
+    return web.json_response({"ok": True})
+
+
+async def excel(request):
+    """Excel faylni bot chatiga yuboradi (Telegram ichida fayl yuklab olish har telefonda ishlamaydi)."""
+    st: Store = request.app["st"]
+    uid, bot = request["uid"], request.app.get("bot")
+    pid = (await request.json()).get("pid")
+    if pid and not st.person(uid, int(pid)):
+        return jerr("Topilmadi", 404)
+    if not bot:
+        return jerr("Bot ulanmagan")
+    from aiogram.types import BufferedInputFile
+    from report import build_xlsx
+    name, data = build_xlsx(st, uid, int(pid) if pid else None)
+    await bot.send_document(uid, BufferedInputFile(data, name), caption="📄 Mini ilovadan so'ralgan Excel")
+    return web.json_response({"ok": True})
 
 
 async def parse_text(request):
@@ -140,7 +220,12 @@ async def parse_text(request):
     cur = e.cur or "UZS"
     bal = st.bal(uid, res["pid"]).get(cur, 0) if res["pid"] else 0
     if not res["remain"]:
-        res["kind"] = decide(e.action, e.sign, mt.get("hint"), bal)
+        res["kind"] = decide(e.action, plan_sign(e), mt.get("hint"), bal)
+    if e.plan and e.amount and not e.unsure_amount:
+        items = build_plan(to_minor(e.amount, cur), cur, e.plan, e.opdate or today())
+        per = per_minor(e.plan, cur)
+        res["plan"] = {"n": len(items) if items else None, "first": items[0][0].isoformat() if items else None,
+                       "per": str(Decimal(per) / (100 if cur == "USD" else 1)) if items and per else None}
     return web.json_response(res)
 
 
@@ -157,6 +242,13 @@ async def add_op(request):
     day, due = _day(j.get("day"), today()), _day(j.get("due"))
     if day is False or due is False:
         return jerr("Sana noto'g'ri")
+    plan = None
+    if j.get("plan") and kind in ("lend", "borrow"):
+        spec = _spec(j["plan"])
+        plan = build_plan(minor, cur, spec, day) if spec else None
+        if not plan:
+            return jerr("Bo'lib to'lash: 2 dan 60 tagacha to'lov bo'lsin")
+        due = None
     pid, fresh = j.get("pid"), 0
     if pid:
         p = st.person(uid, int(pid))
@@ -171,6 +263,8 @@ async def add_op(request):
         pid, fresh = (same[0]["id"], 0) if same else (st.add_person(uid, name), 1)
     note = (j.get("note") or "").strip()[:200] or None
     oid = st.add_op(uid, pid, kind, minor, cur, day, due or None, note, src="miniapp", new_person=fresh)
+    if plan:
+        st.add_plan(uid, pid, cur, SIGN[kind], plan, op_id=oid, per=per_minor(spec, cur))
     return web.json_response({"ok": True, "pid": pid, "oid": oid})
 
 
@@ -236,6 +330,8 @@ async def edit_person(request):
         d = _day(j["due"])
         if d is False:
             return jerr("Sana noto'g'ri")
+        if st.next_pay(uid, pid):
+            return jerr("Bu qarz bo'lib to'lanadi — sanani jadvaldan o'zgartiring")
         st.set_due(uid, pid, d)
     return web.json_response({"ok": True})
 
@@ -256,7 +352,7 @@ async def person_action(request):
         j = await request.json()
         st.undo_grp(uid, j.get("grp", "-"))
         d = _day(j.get("due"))
-        if d and st.bal(uid, pid):          # yopilganda o'chgan muddat qaytadi
+        if d and st.bal(uid, pid) and not st.next_pay(uid, pid):          # yopilganda o'chgan muddat qaytadi
             st.set_due(uid, pid, d)
         return web.json_response({"ok": True})
     if act in ("delete", "restore"):
@@ -299,6 +395,10 @@ def make_app(st: Store, token: str, bot=None, cache_dir=None):
     app.router.add_get("/api/home", home)
     app.router.add_get("/api/person/{pid:\\d+}", person)
     app.router.add_post("/api/parse", parse_text)
+    app.router.add_post("/api/plan_preview", plan_preview)
+    app.router.add_post("/api/person/{pid:\\d+}/plan", person_plan)
+    app.router.add_post("/api/item/{iid:\\d+}", move_item)
+    app.router.add_post("/api/excel", excel)
     app.router.add_post("/api/op", add_op)
     app.router.add_post("/api/op/{oid:\\d+}", edit_op)
     app.router.add_post("/api/op/{oid:\\d+}/{act:del|restore}", del_op)

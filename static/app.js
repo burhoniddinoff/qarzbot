@@ -30,6 +30,7 @@ function fmt(minor, cur, sign) {
   if (sign && minor) s = (minor > 0 ? '+' : '−') + s;
   return s;
 }
+const fmtShort = (m, cur) => { const v = Math.abs(m); return cur === 'USD' ? '$' + sp(Math.round(v / 100)) : v >= 1e6 ? String(Math.round(v / 1e5) / 10).replace('.', ',') + ' mln' : v >= 1000 ? Math.round(v / 1000) + ' ming' : v + ' so\'m'; };
 const dfmt = iso => iso ? iso.slice(8, 10) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4) : '';
 const dshort = iso => iso ? iso.slice(8, 10) + '.' + iso.slice(5, 7) : '';
 const z2 = n => String(n).padStart(2, '0');
@@ -138,8 +139,9 @@ function rowHtml(p) {
     || '<div style="color:var(--hint);font-weight:500">yopiq</div>';
   let chip = '';
   if (p.due && cs.length) chip = p.days < 0 ? `<span class="chip warn">${-p.days} kun o'tdi</span>`
-    : p.days <= 3 ? `<span class="chip soon">${daysWord(p.days)}</span>` : `<span class="chip">📅 ${dshort(p.due)}</span>`;
-  const meta = [chip, p.last ? 'oxirgi ' + dshort(p.last) : ''].filter(Boolean).join(' ');
+    : p.days <= 3 ? `<span class="chip soon">${daysWord(p.days)}</span>` : `<span class="chip">${p.next ? '📆' : '📅'} ${dshort(p.due)}</span>`;
+  if (p.next && cs.length) chip += `<span class="chip pay">${fmtShort(p.next.rest, p.next.cur)}</span>`;
+  const meta = [chip, p.last && !p.next ? 'oxirgi ' + dshort(p.last) : ''].filter(Boolean).join(' ');
   const neg = p.main && p.bal[p.main] < 0;
   const pct = Math.round(p.prog * 100);
   const bar = cs.length && p.base ? `<div class="pbar ${neg ? 'q' : ''}"><i style="width:${pct}%"></i></div>` : '';
@@ -173,7 +175,7 @@ function renderHome() {
   else big = used.map(c => `<div class="big ${net[c] >= 0 ? 'haq' : 'qarz'} num">${fmt(net[c], c, true)}</div>`).join('');
   const sub = r ? `1$ = ${fmt(Math.round(r), 'UZS')} · Markaziy bank, ${dshort(H.rate_day)}` : '';
   const tile = (k, title, obj, n) => `<button class="tile ${k} ${ui.filter === k ? 'on' : ''}" data-f="${k}"><span>${title}</span>
-     <b class="num">${CURS.filter(c => obj[c]).map(c => fmt(obj[c], c)).join(' + ') || '—'}</b><small>${n} kishi</small></button>`;
+     <b class="num">${CURS.filter(c => obj[c]).map(c => fmt(obj[c], c)).join('<br>') || '—'}</b><small>${n} kishi</small></button>`;
   const open = H.people.filter(p => Object.keys(p.bal).length);
   const closed = H.people.filter(p => !Object.keys(p.bal).length);
   const f = ui.filter, q = ui.q.trim().toLowerCase();
@@ -190,12 +192,129 @@ function renderHome() {
     <div class="tools"><input class="search" id="q" type="search" placeholder="Ism bo'yicha qidirish" value="${esc(ui.q)}" autocomplete="off"></div>
     <div class="seg">${segs.map(([k, t]) => `<button data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k === 'closed' && closed.length ? ' ' + closed.length : ''}</button>`).join('')}</div>
     <div class="card">${list.map(rowHtml).join('') || '<div class="empty">Bu ro\'yxat bo\'sh</div>'}</div>
-    ${chartHtml()}`}`;
+    ${chartHtml()}
+    <div class="card"><button class="xl" id="xl"><b>📄</b><span>Excel fayl<small>butun daftar bot chatiga yuboriladi</small></span></button></div>`}`;
+  if ($('#xl')) $('#xl').onclick = () => sendExcel();
   $$('[data-f]').forEach(b => { b.onclick = () => { ui.filter = (ui.filter === b.dataset.f && b.classList.contains('tile')) ? 'open' : b.dataset.f; renderHome(); }; });
   $$('.row').forEach(b => { b.onclick = () => { location.hash = '#/p/' + b.dataset.id; }; });
   $$('[data-cur]').forEach(b => { b.onclick = () => { ui.cur = b.dataset.cur; renderHome(); }; });
   const qi = $('#q');
   if (qi) qi.oninput = () => { ui.q = qi.value; const pos = qi.selectionStart; renderHome(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); };
+}
+
+async function sendExcel(pid) {
+  try { await api('/api/excel', pid ? {pid} : {}); hap('success'); toast('Excel bot chatiga yuborildi ✓'); } catch (e) { toast(e.message); }
+}
+
+// ---------- bo'lib to'lash
+const planLine = its => {
+  const last = its[its.length - 1], same = last.amount === its[0].amount;
+  return `<b>${its.length} × ${fmt(its[0].amount, its.cur)}</b>${same ? '' : `, oxirgisi ${fmt(last.amount, its.cur)}`}<br>${dfmt(its[0].day)} → ${dfmt(last.day)}`;
+};
+/* n (nechta) + birinchi sana tanlagichi; ikkala joyda (yangi yozuv va odam sahifasi) bir xil ishlaydi */
+function planPicker(el, st, getSum, onChange) {
+  const ns = [2, 3, 4, 6, 10, 12];
+  el.innerHTML = `<div class="chips pn">${ns.map(n => `<button data-n="${n}">${n} oy</button>`).join('')}<input class="in nin" inputmode="numeric" placeholder="necha oy" aria-label="Necha oy" maxlength="2"></div>
+    <div class="pfirst"><span>Birinchi to'lov</span><input type="date" class="in"></div><div class="pprev"></div>`;
+  const nin = $('.nin', el), fd = $('.pfirst input', el), prev = $('.pprev', el);
+  let seq = 0, tm;
+  const draw = () => {
+    $$('[data-n]', el).forEach(b => b.classList.toggle('on', +b.dataset.n === st.n));
+    if (document.activeElement !== nin) nin.value = st.n && !ns.includes(st.n) ? st.n : '';
+    if (fd.value !== (st.first || '')) fd.value = st.first || '';
+  };
+  const load = () => { clearTimeout(tm); tm = setTimeout(async () => {
+    const {amount, cur, day} = getSum(), my = ++seq;
+    if (!st.n || !amount) { prev.innerHTML = `<span class="h">${amount ? 'Necha oyga bo\'lishni tanlang' : 'Avval summani yozing'}</span>`; st.ok = false; return; }
+    try {
+      const r = await api('/api/plan_preview', {amount: major(amount, cur), cur, day, plan: {n: st.n, first: st.first || null, per: st.per || null}});
+      if (my !== seq) return;
+      st.ok = r.items.length > 1;
+      r.items.cur = cur;
+      if (st.ok && !st.first) { st.first = r.items[0].day; draw(); }
+      prev.innerHTML = st.ok ? planLine(r.items) : '<span class="h">2 dan 60 tagacha to\'lov bo\'lsin</span>';
+    } catch (e) { prev.textContent = e.message; }
+    if (onChange) onChange();
+  }, 200); };
+  $$('[data-n]', el).forEach(b => { b.onclick = () => { st.n = +b.dataset.n; st.per = null; draw(); load(); }; });
+  nin.oninput = () => { nin.value = nin.value.replace(/\D/g, ''); st.n = +nin.value || null; st.per = null; draw(); load(); };
+  fd.min = today(); fd.onchange = () => { st.first = fd.value; load(); };
+  draw(); load();
+  return {draw, load};
+}
+function planSheet(p, cur) {
+  const cs = CURS.filter(c => p.bal[c]);
+  cur = cur || p.main;
+  const has = P.sched.find(i => i.rest && i.cur === cur);
+  const st = {n: null, first: has && has.days > 0 ? has.day : null, per: null};
+  sheet(`<h3>📆 ${esc(p.name)} — bo'lib to'lash</h3>
+    ${cs.length > 1 ? `<div class="chips" id="pc">${cs.map(c => `<button data-c="${c}" class="${c === cur ? 'on' : ''}">${fmt(p.bal[c], c)}</button>`).join('')}</div>` : `<p class="ph">${fmt(p.bal[cur], cur)} teng to'lovlarga bo'linadi</p>`}
+    <div id="pk"></div><div class="row2"><button class="alt" id="pn">Bekor</button><button id="ps">Saqlash</button></div>`, el => {
+    $$('#pc button', el).forEach(b => { b.onclick = () => planSheet(p, b.dataset.c); });
+    planPicker($('#pk', el), st, () => ({amount: Math.abs(p.bal[cur]), cur}));
+    $('#pn', el).onclick = closeSheet;
+    $('#ps', el).onclick = async () => {
+      if (!st.n) { toast('Necha oyga bo\'lishni tanlang'); return; }
+      try { await api(`/api/person/${p.id}/plan`, {cur, n: st.n, first: st.first || null}); hap('success'); closeSheet(); await route(); toast('Jadval tuzildi ✓'); } catch (e) { toast(e.message); }
+    };
+  });
+}
+/* to'lovni belgilash: shu qatorgacha bo'lgan qoldiq «qaytardi» deb yoziladi (server ham eng yaqin sanadan yopadi) */
+async function payUpTo(p, it) {
+  const due = P.sched.filter(i => i.rest && i.cur === it.cur && i.dir === it.dir);
+  const sum = due.slice(0, due.findIndex(i => i.id === it.id) + 1).reduce((s, i) => s + i.rest, 0);
+  const r = await api('/api/op', {pid: p.id, kind: it.dir > 0 ? 'repaid' : 'i_repaid', amount: major(sum, it.cur), cur: it.cur, note: 'bo\'lib to\'lash'});
+  hap('success'); closeSheet(); await route();
+  toast(`${fmt(sum, it.cur)} yozildi ✓`, 'Bekor qilish', async () => { await api(`/api/op/${r.oid}/del`, {}); route(); });
+}
+function itemSheet(p, it, no) {
+  const before = P.sched.filter(i => i.rest && i.cur === it.cur && i.dir === it.dir && i.id !== it.id && (i.day < it.day || (i.day === it.day && i.id < it.id)));
+  const sum = it.rest + before.reduce((s, i) => s + i.rest, 0), word = it.dir > 0 ? 'To\'ladi' : 'To\'ladim';
+  sheet(`<h3>${no}-to'lov · ${fmt(it.amount, it.cur)}</h3>
+    <button class="paybtn" id="ip">✓ ${word}: ${fmt(sum, it.cur)}${before.length ? `<small>oldingi ${before.length} ta to'lov bilan birga</small>` : ''}</button>
+    <label class="fl">Sanasini surish</label><div class="chips">${[['3 kun', 3], ['1 hafta', 7], ['2 hafta', 14]].map(([l, n]) => [l, addDays(it.day < today() ? today() : it.day, n)]).concat([['1 oy', addMonths(it.day < today() ? today() : it.day, 1)]]).map(([l, d]) => `<button data-d="${d}">+${l} · ${dshort(d)}</button>`).join('')}</div>
+    <input type="date" class="in" id="id" value="${it.day}" min="${today()}">
+    <label class="chk"><input type="checkbox" id="ia"> Keyingi to'lovlar ham shunchaga surilsin</label>
+    <div class="row2"><button class="alt" id="ic">Yopish</button><button id="is">Sanani saqlash</button></div>`, el => {
+    $('#ic', el).onclick = closeSheet;
+    $('#ip', el).onclick = async e => { e.currentTarget.disabled = true; try { await payUpTo(p, it); } catch (x) { toast(x.message); } };
+    $$('[data-d]', el).forEach(b => { b.onclick = () => { $('#id', el).value = b.dataset.d; $$('[data-d]', el).forEach(x => x.classList.toggle('on', x === b)); }; });
+    $('#is', el).onclick = async () => {
+      const d = $('#id', el).value;
+      if (!d || d === it.day) { toast('Yangi sanani tanlang'); return; }
+      try { await api('/api/item/' + it.id, {day: d, all: $('#ia', el).checked}); hap('success'); closeSheet(); await route(); toast('Sana surildi ✓'); } catch (e) { toast(e.message); }
+    };
+  });
+}
+function planCard(p) {
+  if (!P.sched.length) return '';
+  return CURS.filter(c => P.sched.some(i => i.cur === c && i.rest)).map(c => {
+    const its = P.sched.filter(i => i.cur === c), nx = its.find(i => i.rest);
+    const tot = its.reduce((s, i) => s + i.amount, 0), paid = its.reduce((s, i) => s + i.paid, 0), done = its.filter(i => !i.rest).length;
+    const short = !ui.plan && its.length > 7, from = Math.max(0, Math.min(its.indexOf(nx) - 1, its.length - 5));
+    const list = short ? its.slice(from, from + 5) : its;
+    return `<div class="card plan"><div class="plh"><div><b>📆 Bo'lib to'lash</b><small>${done} / ${its.length} to'lov · ${fmt(paid, c)} / ${fmt(tot, c)}</small></div><button data-pe="${c}">O'zgartirish</button></div>
+      <div class="segs">${its.map(i => `<i class="${!i.rest ? 'ok' : i.days < 0 ? 'late' : ''}"><u style="width:${Math.round(i.paid * 100 / i.amount)}%"></u></i>`).join('')}</div>
+      ${list.map(i => { const no = its.indexOf(i) + 1, cls = !i.rest ? 'ok' : i.days < 0 ? 'late' : i === nx ? 'nx' : '';
+        const sub = !i.rest ? 'to\'landi' : (i.paid ? `qoldi ${fmt(i.rest, c)} · ` : '') + (i === nx || i.days <= 3 ? daysWord(i.days) : 'kutilmoqda');
+        return `<button class="pi ${cls}" ${i.rest ? `data-i="${i.id}" data-no="${no}"` : 'disabled'}><span class="pno">${!i.rest ? '✓' : no}</span><span class="pd">${dfmt(i.day)}<small>${sub}</small></span><span class="pa num">${fmt(i.amount, c)}</span></button>`; }).join('')}
+      ${its.length > 7 ? `<button class="pmore" data-more>${ui.plan ? 'Yig\'ish' : `Hammasi (${its.length} ta)`}</button>` : ''}
+      <button class="paybtn" data-pay="${nx.id}">✓ ${nx.dir > 0 ? 'To\'ladi' : 'To\'ladim'}: ${fmt(nx.rest, c)}</button></div>`;
+  }).join('');
+}
+function bindPlan(p) {
+  $$('[data-i]').forEach(b => { b.onclick = () => itemSheet(p, P.sched.find(i => i.id === +b.dataset.i), b.dataset.no); });
+  $$('[data-pay]').forEach(b => { b.onclick = async () => { b.disabled = true; try { await payUpTo(p, P.sched.find(i => i.id === +b.dataset.pay)); } catch (e) { b.disabled = false; toast(e.message); } }; });
+  $$('[data-more]').forEach(b => { b.onclick = () => { ui.plan = !ui.plan; renderPerson(); }; });
+  $$('[data-pe]').forEach(b => { b.onclick = () => sheet(`<h3>📆 Bo'lib to'lash jadvali</h3><div class="menu"><button id="e1">✏️ Qoldiqni qayta bo'lish</button><button class="d" id="e2">❌ Jadvalni olib tashlash</button><button id="e3">Yopish</button></div>`, el => {
+    $('#e1', el).onclick = () => planSheet(p, b.dataset.pe);
+    $('#e2', el).onclick = async () => {
+      closeSheet();
+      if (!await ask('Jadval olib tashlansinmi? Qarz va to\'lovlar o\'zgarmaydi, oxirgi sana umumiy muddat bo\'lib qoladi.')) return;
+      try { await api(`/api/person/${p.id}/plan`, {off: true}); hap('success'); route(); } catch (e) { toast(e.message); }
+    };
+    $('#e3', el).onclick = closeSheet;
+  }); });
 }
 
 // ---------- odam sahifasi
@@ -216,7 +335,7 @@ function renderPerson() {
   const neg = p.main && p.bal[p.main] < 0, pct = Math.round(p.prog * 100);
   const prog = cs.length && p.base ? `<div class="prog"><div class="pbar big ${neg ? 'q' : ''}"><i style="width:${pct}%"></i></div>
      <div class="pl"><span>${fmt(p.back, p.main)} ${neg ? 'qaytardingiz' : 'qaytardi'}</span><span>${fmt(p.base, p.main)} dan · ${pct}%</span></div></div>` : '';
-  const due = cs.length ? `<button class="due ${p.due && p.days < 0 ? 'warn' : ''}" id="due"><div>📅 ${p.due ? `Muddat: <b>${dfmt(p.due)}</b> · ${daysWord(p.days)}` : 'Qaytarish muddati qo\'yilmagan'}</div><span>${p.due ? 'O\'zgartirish' : 'Qo\'yish'}</span></button>` : '';
+  const due = cs.length && !P.sched.length ? `<button class="due ${p.due && p.days < 0 ? 'warn' : ''}" id="due"><div>📅 ${p.due ? `Muddat: <b>${dfmt(p.due)}</b> · ${daysWord(p.days)}` : 'Qaytarish muddati qo\'yilmagan'}</div><span>${p.due ? 'O\'zgartirish' : 'Qo\'yish'}</span></button>` : '';
   const groups = {};
   P.ops.forEach(o => { (groups[o.day.slice(0, 7)] = groups[o.day.slice(0, 7)] || []).push(o); });
   const tl = Object.keys(groups).map(m => `<div class="mhead">${MON[+m.slice(5) - 1]} ${m.slice(0, 4)}</div><div class="card" style="margin-top:0">${groups[m].map(o => {
@@ -229,7 +348,8 @@ function renderPerson() {
       <div class="pbal num">${cs.map(c => `<div class="${p.bal[c] > 0 ? 'haq-t' : 'qarz-t'}">${fmt(p.bal[c], c)}</div>`).join('') || '<div style="color:var(--hint)">0</div>'}</div>
       <div class="psub">${sentence}</div>${prog}${due}
       <div class="acts"><button id="a1"><b>＋</b>Yozuv</button>${cs.length ? '<button id="a2"><b>✓</b>Hisobni yopish</button>' : '<button disabled style="opacity:.4"><b>✓</b>Yopiq</button>'}<button id="a3"><b>⋯</b>Boshqa</button></div></section>
-    ${tl || '<div class="card"><div class="empty">Yozuv yo\'q</div></div>'}<div style="height:8px"></div>`;
+    ${planCard(p)}${tl || '<div class="card"><div class="empty">Yozuv yo\'q</div></div>'}<div style="height:8px"></div>`;
+  bindPlan(p);
   $$('.op').forEach(b => { b.onclick = () => { location.hash = `#/edit/${p.id}/${b.dataset.o}`; }; });
   $('#a1').onclick = () => { location.hash = '#/new/' + p.id; };
   if ($('#due')) $('#due').onclick = () => dueSheet(p);
@@ -239,8 +359,10 @@ function renderPerson() {
     hap('success'); await route();
     toast('Hisob yopildi 🎉', 'Bekor qilish', async () => { await api(`/api/person/${p.id}/unsettle`, {grp: r.grp, due: r.due}); route(); });
   };
-  $('#a3').onclick = () => sheet(`<h3>${esc(p.name)}</h3><div class="menu"><button id="m1">✏️ Ismini o'zgartirish</button><button class="d" id="m2">🗑 Odamni o'chirish</button><button id="m3">Yopish</button></div>`, el => {
+  $('#a3').onclick = () => sheet(`<h3>${esc(p.name)}</h3><div class="menu"><button id="m1">✏️ Ismini o'zgartirish</button>${cs.length && !P.sched.length ? '<button id="m4">📆 Bo\'lib to\'lash</button>' : ''}<button id="m5">📄 Excel (bot chatiga)</button><button class="d" id="m2">🗑 Odamni o'chirish</button><button id="m3">Yopish</button></div>`, el => {
     $('#m3', el).onclick = closeSheet;
+    if ($('#m4', el)) $('#m4', el).onclick = () => planSheet(p);
+    $('#m5', el).onclick = () => { closeSheet(); sendExcel(p.id); };
     $('#m1', el).onclick = () => sheet(`<h3>Yangi ism</h3><input class="in" id="nn" value="${esc(p.name)}" autocomplete="off"><div class="row2"><button class="alt" id="nc">Bekor</button><button id="ns">Saqlash</button></div>`, e2 => {
       $('#nc', e2).onclick = closeSheet;
       $('#ns', e2).onclick = async () => {
@@ -263,9 +385,11 @@ function dueSheet(p) {
   sheet(`<h3>📅 ${esc(p.name)} — qaytarish muddati</h3>
     <div class="chips">${opts.map(([l, d]) => `<button data-d="${d}">${l} · ${dshort(d)}</button>`).join('')}</div>
     <input type="date" class="in" id="dd" value="${p.due || ''}" min="${t}">
+    <button class="planlink" id="dp">📆 Oylarga bo'lib to'lash</button>
     <div class="row2"><button class="alt" id="dn">Muddatsiz</button><button id="ds">Saqlash</button></div>`, el => {
     $$('[data-d]', el).forEach(b => { b.onclick = () => { $('#dd', el).value = b.dataset.d; $$('[data-d]', el).forEach(x => x.classList.toggle('on', x === b)); }; });
     const save = async d => { try { await api('/api/person/' + p.id, {due: d || ''}); hap('success'); closeSheet(); route(); } catch (e) { toast(e.message); } };
+    $('#dp', el).onclick = () => planSheet(p);
     $('#ds', el).onclick = () => save($('#dd', el).value);
     $('#dn', el).onclick = () => save('');
   });
@@ -280,7 +404,7 @@ async function viewForm({pid, oid}) {
   setBack(pid ? '#/p/' + pid : '#/');
   const f = {pid: person ? person.id : null, name: person ? person.name : '', kind: op ? op.kind : null,
     amount: op ? fmtInput(major(op.amount, op.cur)) : '', cur: op ? op.cur : (person && person.main) || 'UZS',
-    day: op ? op.day : today(), due: null, dueSet: false, note: op ? (op.note || '') : ''};
+    day: op ? op.day : today(), due: null, dueSet: false, plan: null, note: op ? (op.note || '') : ''};
   const recent = H.people.slice().sort((a, b) => (b.last || '').localeCompare(a.last || '')).slice(0, 6);
   const t = today();
   const dueOpts = [['Yo\'q', ''], ['1 hafta', addDays(t, 7)], ['1 oy', addMonths(t, 1)], ['3 oy', addMonths(t, 3)]];
@@ -296,9 +420,9 @@ async function viewForm({pid, oid}) {
     <div class="amtrow"><input class="in num" id="fa" inputmode="decimal" placeholder="0" value="${esc(f.amount)}" autocomplete="off">
       <div class="cur" id="fc"><button data-c="UZS">so'm</button><button data-c="USD">$</button></div></div>
     <label class="fl">Sana</label><input type="date" class="in" id="fd" value="${f.day}" max="${t}">
-    ${op ? '' : `<label class="fl">Qaytarish muddati${person && person.due ? ` (hozir ${dfmt(person.due)})` : ''}</label>
-      <div class="chips" id="dc">${person && person.due ? '<button data-du="keep" class="on">O\'zgarmasin</button>' : ''}${dueOpts.map(([l, d]) => `<button data-du="${d}">${l}${d ? ' · ' + dshort(d) : ''}</button>`).join('')}</div>
-      <input type="date" class="in" id="fdu" min="${t}">`}
+    ${op ? '' : `<div id="dw"><label class="fl">Qaytarish muddati${person && person.due ? ` (hozir ${dfmt(person.due)})` : ''}</label>
+      <div class="chips" id="dc">${person && person.due ? '<button data-du="keep" class="on">O\'zgarmasin</button>' : ''}${dueOpts.map(([l, d]) => `<button data-du="${d}">${l}${d ? ' · ' + dshort(d) : ''}</button>`).join('')}<button data-du="plan">📆 Bo'lib to'lash</button></div>
+      <input type="date" class="in" id="fdu" min="${t}"><div id="pp" class="pp" hidden></div></div>`}
     <label class="fl">Izoh</label><input class="in" id="fno" placeholder="masalan: telefon uchun" value="${esc(f.note)}" autocomplete="off">
     <div class="preview" id="pv"></div>
     ${op && op.photo ? '<button class="danger" style="color:var(--link)" id="ph">📎 Chekni ko\'rish</button>' : ''}
@@ -309,8 +433,15 @@ async function viewForm({pid, oid}) {
   const sync = () => {
     $$('#kd button').forEach(b => b.classList.toggle('on', b.dataset.k === f.kind));
     $$('#fc button').forEach(b => b.classList.toggle('on', b.dataset.c === f.cur));
+    if ($('#dw')) {                                    // qaytarishda bo'lish yo'q; jadvalli odamda muddat ham so'ralmaydi
+      $('#dw').hidden = isBack() && hasPlan(); $('#dc [data-du=plan]').hidden = isBack(); $('#pp').hidden = isBack() || !f.plan;
+    }
+    if (picker) picker.load();
     preview();
   };
+  let picker = null;
+  const isBack = () => f.kind === 'repaid' || f.kind === 'i_repaid';
+  const hasPlan = () => { const x = H.people.find(q => q.id === f.pid); return !!(x && x.next); };
   function sugg(cands) {
     if (!fn) return;
     const q = fn.value.trim().toLowerCase();
@@ -336,13 +467,18 @@ async function viewForm({pid, oid}) {
   }
   $$('#kd button').forEach(b => { b.onclick = () => { f.kind = b.dataset.k; sync(); }; });
   $$('#fc button').forEach(b => { b.onclick = () => { f.cur = b.dataset.c; sync(); }; });
-  fa.oninput = () => { const pos = fa.value.length - fa.selectionStart; fa.value = fmtInput(fa.value); const p = Math.max(0, fa.value.length - pos); fa.setSelectionRange(p, p); f.amount = fa.value; preview(); };
+  fa.oninput = () => { const pos = fa.value.length - fa.selectionStart; fa.value = fmtInput(fa.value); const p = Math.max(0, fa.value.length - pos); fa.setSelectionRange(p, p); f.amount = fa.value; preview(); if (picker) picker.load(); };
   if (fn) { fn.oninput = () => sugg(); sugg(); }
-  $('#fd').onchange = e => { f.day = e.target.value; };
+  $('#fd').onchange = e => { f.day = e.target.value; if (picker) { f.plan.first = null; picker.load(); } };
   $('#fno').oninput = e => { f.note = e.target.value; };
   if (!op) {
     const fdu = $('#fdu');
-    const pick = v => { f.dueSet = v !== 'keep'; f.due = v === 'keep' ? null : v; fdu.value = v === 'keep' ? '' : v; $$('#dc button').forEach(b => b.classList.toggle('on', b.dataset.du === v)); };
+    const usePlan = (n, first, per) => {
+      f.plan = {n: n || null, first: first || null, per: per || null}; f.dueSet = false; f.due = null; fdu.value = ''; fdu.hidden = true; $('#pp').hidden = false;
+      $$('#dc button').forEach(b => b.classList.toggle('on', b.dataset.du === 'plan'));
+      picker = planPicker($('#pp'), f.plan, () => ({amount: toMinor(fa.value, f.cur), cur: f.cur, day: f.day}));
+    };
+    const pick = v => { if (v === 'plan') { usePlan(); return; } f.plan = null; picker = null; fdu.hidden = false; $('#pp').hidden = true; f.dueSet = v !== 'keep'; f.due = v === 'keep' ? null : v; fdu.value = v === 'keep' ? '' : v; $$('#dc button').forEach(b => b.classList.toggle('on', b.dataset.du === v)); };
     $$('#dc button').forEach(b => { b.onclick = () => pick(b.dataset.du); });
     fdu.onchange = () => { f.dueSet = true; f.due = fdu.value; $$('#dc button').forEach(b => b.classList.remove('on')); };
     if (!(person && person.due)) pick('');
@@ -360,7 +496,8 @@ async function viewForm({pid, oid}) {
       if (r.amount) { f.amount = fmtInput(r.amount); fa.value = f.amount; }
       if (r.cur) f.cur = r.cur; else if (r.amount) f.cur = 'UZS';
       if (r.kind) f.kind = r.kind;
-      if (r.due) { pick(''); f.dueSet = true; f.due = r.due; fdu.value = r.due; $$('#dc button').forEach(b => b.classList.remove('on')); }
+      if (r.plan) usePlan(r.plan.n, r.plan.first, r.plan.per);
+      else if (r.due) { pick(''); f.dueSet = true; f.due = r.due; fdu.value = r.due; $$('#dc button').forEach(b => b.classList.remove('on')); }
       if (r.day) { f.day = r.day; $('#fd').value = r.day; }
       if (r.note) { f.note = r.note; $('#fno').value = r.note; }
       if (r.cands.length && !r.pid) sugg(r.cands.map(c => H.people.find(p => p.id === c.id)).filter(Boolean)); else sugg();
@@ -395,7 +532,8 @@ async function viewForm({pid, oid}) {
   setMain(op ? 'Saqlash' : 'Yozish', async () => {
     if (busy) return;
     const minor = toMinor(fa.value, f.cur);
-    const err = !op && !f.pid && !(fn && fn.value.trim()) ? 'Ismni yozing' : !f.kind ? 'Nima bo\'lganini tanlang' : !minor ? 'Summani yozing' : null;
+    const err = !op && !f.pid && !(fn && fn.value.trim()) ? 'Ismni yozing' : !f.kind ? 'Nima bo\'lganini tanlang' : !minor ? 'Summani yozing'
+      : f.plan && !isBack() && !f.plan.n ? 'Necha oyga bo\'lishni tanlang' : null;
     if (err) { toast(err); hap('error'); return; }
     busy = true; mainBusy(true);
     try {
@@ -406,9 +544,10 @@ async function viewForm({pid, oid}) {
       } else {
         const body = {kind: f.kind, amount, cur: f.cur, day: $('#fd').value || today(), note: $('#fno').value};
         if (f.pid) body.pid = f.pid; else body.name = fn.value.trim();
-        if (f.dueSet && f.due) body.due = f.due;
+        if (f.plan && !isBack()) body.plan = {n: f.plan.n, first: f.plan.first, per: f.plan.per};
+        else if (f.dueSet && f.due && !(isBack() && hasPlan())) body.due = f.due;
         const r = await api('/api/op', body);
-        if (f.dueSet && !f.due && person && person.due) await api('/api/person/' + r.pid, {due: ''});
+        if (!f.plan && f.dueSet && !f.due && person && person.due && !person.next) await api('/api/person/' + r.pid, {due: ''});
         hap('success'); location.replace('#/p/' + r.pid);
         toast('Yozildi ✓', 'Bekor qilish', async () => { await api(`/api/op/${r.oid}/del`, {}); route(); });
       }
