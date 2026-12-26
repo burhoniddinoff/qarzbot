@@ -21,6 +21,7 @@
 !*.toml
 !Caddyfile*
 !requirements*.txt
+!LICENSE
 !package.json
 !package-lock.json
 !*.example.json
