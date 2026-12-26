@@ -1,6 +1,6 @@
 # Berdim-oldim: texnik hujjat
 
-Umumiy tanishuv: [README](../README.md)
+Umumiy tanishuv: [o'zbekcha](../README.uz.md) · [English](../README.md)
 
 Shaxsiy qarz va haqlarni yuritadigan Telegram bot va uning Mini App'i («Daftar» tugmasi).
 Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu repo — o'sha kodning nusxasi (24.12.2026).
