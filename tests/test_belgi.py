@@ -105,6 +105,10 @@ async def test_premium():
     await p(yubor, c.bot, SendMessage(chat_id=1, text="✅ ok"))
     await p(yubor, c.bot, SendMessage(chat_id=1, text="✅ ok"))
     ok(ketdi[1:] == ["✅ ok", "✅ ok"], "rad etilsa oddiy emoji ketadi va bir soat shunday turadi")
+    ketdi.clear()
+    await p(yubor, c.bot, SendMessage(chat_id=1, text=premium.matn("🆕 Ali")))
+    ok(ketdi == ["🆕 Ali"], "tayyor belgi ham oddiysiga qaytadi")
+    premium._yopiq = 0.0
 
 
 if __name__ == "__main__":

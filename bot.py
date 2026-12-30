@@ -16,14 +16,15 @@ import aiohttp
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
-                           InputMediaPhoto, KeyboardButton, MenuButtonWebApp, Message, ReplyKeyboardMarkup,
+                           InputMediaPhoto, KeyboardButton, MenuButtonWebApp, Message, ReactionTypeEmoji, ReplyKeyboardMarkup,
                            WebAppInfo)
 
 from core import (CURS, SIGN, Store, bal_lines, bal_short, build_plan, commit_batch, days_left, days_word, decide, dfmt,
                   due_stage, fmt, kind_text, now, per_minor, plan_batch, plan_sign, to_minor, today)
+import premium
 from parse import R_CASH, add_months, name_guess, norm, parse, parse_due_only, parse_own, parse_plan_only, parse_rate
 from report import build_xlsx, month_name, month_text, pay_lines, shift
 
@@ -42,6 +43,7 @@ def E(v):
 
 
 PEND = {}       # token -> {"uid", "ts", ...}  (qoralama yoki import; xotirada)
+YOZGAN = {}     # yozuv yoki import -> (uid, xabar raqami); bekor qilinsa undagi ✍ ham olinadi (xotirada)
 AWAIT = {}      # uid -> (holat, qiymat): due / name / dname / bname / ipay / imove / plan / cash / kurs
 
 SHORT = {"lend": "⬆️ berdingiz", "borrow": "⬇️ oldingiz", "repaid": "↩️ qaytardi", "i_repaid": "↪️ qaytardingiz"}
@@ -119,7 +121,52 @@ def recent(uid, n):
                 "LIMIT ?", uid, n)
 
 
+BAYRAM = "5046509860389126442"        # 🎉 xabar effekti, faqat shaxsiy chatda va faqat yangi xabarda chiqadi
+
+
+def yopildi(text):
+    return "hisob yopildi" in text.lower()
+
+
+async def javob(m: Message, text, markup=None):
+    """Oddiy javob; hisob yopilgan bo'lsa ekranda 🎉 effekti bilan."""
+    if yopildi(text):
+        try:
+            return await m.answer(text, reply_markup=markup, message_effect_id=BAYRAM)
+        except TelegramBadRequest as e:
+            if "effect" not in str(e).lower():
+                raise
+    return await m.answer(text, reply_markup=markup)
+
+
+async def belgila(bot: Bot, nima, xabar=None, emoji="✍"):
+    """Yozuv saqlangani odamning o'z xabarida ham ko'rinadi. emoji=None bo'lsa olib tashlanadi. O'tmasa ish to'xtamaydi."""
+    if xabar:
+        YOZGAN[nima] = xabar
+        while len(YOZGAN) > 500:
+            YOZGAN.pop(next(iter(YOZGAN)))
+    if nima not in YOZGAN:
+        return
+    uid, mid = YOZGAN[nima]
+    try:
+        await bot.set_message_reaction(uid, mid, reaction=[ReactionTypeEmoji(emoji=emoji)] if emoji else [])
+    except TelegramAPIError as e:
+        log.info("reaksiya qo'yilmadi: %s", e)
+
+
+def tugma(yozuv):
+    """Pastki tugma bosilgani. Premium belgi qo'yilgan tugmaning yozuvi emojisiz keladi."""
+    return F.text.in_({yozuv, yozuv.split(" ", 1)[1]})
+
+
 async def edit(c: CallbackQuery, text, markup=None):
+    if yopildi(text):                    # effekt uchun eski xabar o'rniga yangisi yuboriladi
+        await javob(c.message, text, markup)
+        try:
+            await c.message.delete()
+        except TelegramBadRequest:
+            pass
+        return
     try:
         await c.message.edit_text(text, reply_markup=markup)
     except TelegramBadRequest as e:
@@ -671,6 +718,7 @@ async def handle_text(m: Message, text: str, photo=None):
         t, k = rate_apply(uid, kurs)
         return await m.answer(t, reply_markup=k)
     d, e, mt = new_draft(uid, text, photo)
+    d["xabar"] = (uid, m.message_id)
     if e.amount is None:
         if mt["st"] == "one":
             t, k = card_view(uid, mt["p"]["id"])
@@ -685,7 +733,9 @@ async def handle_text(m: Message, text: str, photo=None):
     elif k and not e.action and R_CASH.search(norm(text).lower()):      # "o'zimda ..." deyilgan, lekin gap to'liq tushunilmadi
         own = token({"uid": uid, "cash": ("set", [(e.amount, e.cur, False)], None)})
         k = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💵 Bu o'zimdagi pul", callback_data=f"cy:{own}:ok")]] + k.inline_keyboard)
-    await m.answer(t, reply_markup=k)
+    await javob(m, t, k)
+    if oid:
+        await belgila(m.bot, oid, d["xabar"])
 
 
 # ======================= import (ko'p qator)
@@ -738,7 +788,7 @@ async def start_batch(m: Message, uid, text, base=None, tok=None):
     if tok:
         PEND[tok].update(items=items, base=base)
     else:
-        tok = token({"uid": uid, "batch": text, "items": items, "base": base})
+        tok = token({"uid": uid, "batch": text, "items": items, "base": base, "xabar": (uid, m.message_id)})
     if need and base is None:
         AWAIT[uid] = ("bname", tok)
         rows = [[(f"👤 {p['name'][:30]}", f"bp:{tok}:{p['id']}")] for p in recent(uid, 6)]
@@ -807,7 +857,7 @@ async def start(m: Message):
 
 
 @rt.message(Command("yordam"))
-@rt.message(F.text == "❓ Yordam")
+@rt.message(tugma("❓ Yordam"))
 async def help_(m: Message):
     await m.answer(HELP, reply_markup=MENU)
     st.meta(f"menu:{m.from_user.id}", MENU_V)
@@ -828,7 +878,7 @@ async def new_menu(handler, m: Message, data):
 
 
 @rt.message(Command("holat"))
-@rt.message(F.text == "📊 Holat")
+@rt.message(tugma("📊 Holat"))
 async def holat(m: Message):
     if not st.rate()[0] or st.rate()[1] != today().isoformat():
         await refresh_rate()
@@ -837,7 +887,7 @@ async def holat(m: Message):
 
 
 @rt.message(Command("pulim"))
-@rt.message(F.text == "💵 Pulim")
+@rt.message(tugma("💵 Pulim"))
 async def pulim(m: Message):
     t, k = cash_view(m.from_user.id)
     if not st.cash(m.from_user.id):
@@ -852,14 +902,14 @@ async def kurs(m: Message):
 
 
 @rt.message(Command("odamlar"))
-@rt.message(F.text == "📒 Odamlar")
+@rt.message(tugma("📒 Odamlar"))
 async def odamlar(m: Message):
     t, k = list_view(m.from_user.id)
     await m.answer(t, reply_markup=k)
 
 
 @rt.message(Command("muddatlar"))
-@rt.message(F.text == "⏰ Muddatlar")
+@rt.message(tugma("⏰ Muddatlar"))
 async def muddatlar(m: Message):
     t, k = dues_view(m.from_user.id)
     await m.answer(t, reply_markup=k)
@@ -882,14 +932,14 @@ async def send_excel(bot: Bot, uid, pid=None):
 
 
 @rt.message(Command("hisobot"))
-@rt.message(F.text == "🗓 Hisobot")
+@rt.message(tugma("🗓 Hisobot"))
 async def hisobot(m: Message):
     t, k = report_view(m.from_user.id, today().strftime("%Y-%m"))
     await m.answer(t, reply_markup=k)
 
 
 @rt.message(Command("excel"))
-@rt.message(F.text == "📄 Excel")
+@rt.message(tugma("📄 Excel"))
 async def excel(m: Message):
     if not st.people(m.from_user.id):
         return await m.answer("📄 Daftar hali bo'sh — Excel uchun yozuv yo'q.")
@@ -902,6 +952,7 @@ async def bekor(m: Message):
     if not o:
         return await m.answer("Bekor qiladigan yozuv yo'q.")
     await undo_msg(m.from_user.id, o["id"], lambda t, k: m.answer(t, reply_markup=k))
+    await belgila(m.bot, o["id"], emoji=None)
 
 
 async def undo_msg(uid, oid, send):
@@ -968,7 +1019,8 @@ async def text_msg(m: Message):
             t, k, oid = advance(d, val)
             if oid is not None:
                 PEND.pop(val, None)
-            return await m.answer(t, reply_markup=k)
+            await javob(m, t, k)
+            return await belgila(m.bot, oid, d.get("xabar")) if oid else None
         if kind == "bname" and val in PEND:
             mt = st.match(uid, text.split())
             base = ("p", mt["p"]["id"], mt["p"]["name"]) if mt["st"] == "one" else \
@@ -1020,6 +1072,7 @@ async def plan_input(m: Message, uid, kind, val, text):
         minor = to_minor(e.amount * (1000 if e.unsure_amount and c == "UZS" else 1), c)
         oid = st.add_op(uid, pid, "repaid" if bal > 0 else "i_repaid", minor, c, e.opdate, note="bo'lib to'lash", src=text)
         t, k = op_view(uid, oid, before=bal)
+        await belgila(m.bot, oid, (uid, m.message_id))
     else:
         pid, cur = val
         spec = parse_plan_only(text, today())
@@ -1029,7 +1082,7 @@ async def plan_input(m: Message, uid, kind, val, text):
             await m.answer("📆 Tushunmadim. Masalan: <code>6 oy</code>, <code>9 oy har oy 25 da</code>, <code>oyiga 200$ dan</code>")
             return True
         t, k = plan_view(uid, pid, "✅ <b>Jadval tuzildi</b>")
-    await m.answer(t, reply_markup=k)
+    await javob(m, t, k)
     return True
 
 
@@ -1080,15 +1133,19 @@ async def route(c: CallbackQuery, uid, cmd, a):
         t, k, oid = advance(d, a[1])
         if oid is not None:
             PEND.pop(a[1], None)
-        return await edit(c, t, k)
+        await edit(c, t, k)
+        return await belgila(c.bot, oid, d.get("xabar")) if oid else None
     if cmd == "u":
-        return await undo_msg(uid, int(a[1]), lambda t, k: edit(c, t, k))
+        await undo_msg(uid, int(a[1]), lambda t, k: edit(c, t, k))
+        return await belgila(c.bot, int(a[1]), emoji=None)
     if cmd == "ru":
         o = st.undo(uid, int(a[1]), redo=True)
         t, k = op_view(uid, o["id"], head="♻️ <b>Qaytarildi</b>")
-        return await edit(c, t, k)
+        await edit(c, t, k)
+        return await belgila(c.bot, o["id"])
     if cmd in ("ug", "rug"):
         n = st.undo_grp(uid, a[1], redo=cmd == "rug")
+        await belgila(c.bot, a[1], emoji="✍" if cmd == "rug" else None)
         if cmd == "ug":
             return await edit(c, f"↩️ <b>{n} ta yozuv bekor qilindi.</b>", kb([("♻️ Qaytarish", f"rug:{a[1]}")]))
         return await edit(c, f"♻️ <b>{n} ta yozuv qaytarildi.</b>", kb([("↩️ Bekor qilish", f"ug:{a[1]}")]))
@@ -1271,7 +1328,8 @@ async def route(c: CallbackQuery, uid, cmd, a):
         if not pb or pb["uid"] != uid:
             return await edit(c, "⌛ Bu import eskirgan — matnni qayta yuboring.")
         t, k = batch_commit(uid, a[1], cmd == "bf")
-        return await edit(c, t, k)
+        await edit(c, t, k)
+        return await belgila(c.bot, a[1], pb.get("xabar"))
     if cmd == "bx":
         PEND.pop(a[1], None)
         AWAIT.pop(uid, None)
@@ -1432,6 +1490,7 @@ async def main():
     session = AiohttpSession()
     session._connector_init["family"] = socket.AF_INET          # serverda IPv6 osilib qoladi
     bot = Bot(CFG["token"], session=session, default=DefaultBotProperties(parse_mode="HTML"))
+    bot.session.middleware(premium.Premium())
     await bot.set_my_commands([BotCommand(command="holat", description="Umumiy holat"),
                                BotCommand(command="pulim", description="O'zimdagi pul va asosiy qoldiq"),
                                BotCommand(command="kurs", description="Dollar kursi: o'zimniki yoki Markaziy bank"),

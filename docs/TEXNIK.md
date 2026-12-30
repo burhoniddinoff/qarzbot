@@ -10,6 +10,7 @@ Jonli nusxa serverda `/opt/qarzbot` da ishlaydi (systemd xizmati `qarzbot`). Bu 
 - `parse.py` — matnni tushunish (LLMsiz): summa, valyuta (so'm / $), sana, ism, fe'l.
 - `core.py` — SQLite baza; har foydalanuvchining o'z daftari.
 - `report.py` — oylik hisobot matni va Excel fayl (openpyxl). Faqat o'qiydi.
+- `premium.py`, `premium.json` — botning o'z yozuvi va tugmalaridagi emojilar o'rniga premium belgi; Telegram olmasa oddiysi ketadi.
 - `web.py` — Mini App uchun API (aiohttp, bot jarayoni ichida); har so'rovda Telegram imzosi tekshiriladi.
 - `static/` — Mini App sahifasi (`index.html`, `app.css`, `app.js`).
 - `qarzbot.service` — systemd xizmati.

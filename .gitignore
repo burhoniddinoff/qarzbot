@@ -25,6 +25,7 @@
 !package.json
 !package-lock.json
 !*.example.json
+!premium.json
 !*.example.env
 
 node_modules/
