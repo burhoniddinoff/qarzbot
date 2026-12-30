@@ -17,6 +17,7 @@ Bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot) · [English](README.md) · [
 
 | Sana | Nima o'zgardi |
 |---|---|
+| 31.12.2026 | Yozuv saqlanganda o'z xabaringizda ✍ belgisi turadi, hisob yopilganda ekranda 🎉 chiqadi; yozuv va tugmalarda harakatli belgilar |
 | 24.12.2026 | Pul va kurs bitta gapda tushuniladi: «ozimdagi pul 12 mln kurs 12000 dan». Adashgan kursga to'g'risi taklif qilinadi |
 | 24.12.2026 | [Dollar kursi](#dollar-kursi): o'z kursingizni kiritish, qoldiqni so'mda yoki dollarda ko'rish |
 | 24.12.2026 | [O'zimdagi pul](#ozimdagi-pul): cho'ntakdagi pul ham hisobga olinadi va asosiy qoldiq chiqadi |

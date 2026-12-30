@@ -34,6 +34,7 @@ Live bot: [@BerdimOldimBot](https://t.me/BerdimOldimBot), access is given on req
 - **Reminders** three days before a payment, on the day and the day after, with a "paid" button.
 - **A ledger inside Telegram** (Mini App): people, the history with each of them, new entries, light and dark theme.
 - **A monthly report** and the whole ledger as an Excel file.
+- **Feedback on your own message**: a saved entry gets a ✍ reaction, a settled account is celebrated with 🎉.
 
 <p>
   <img align="top" src="docs/rasm/bolib.png" width="300" alt="A 1,000 dollar debt is split into six months and the bot prints the payment schedule">
